@@ -24,11 +24,11 @@ export const uploadToS3 = async (file: File) => {
             fileKey: fileKey,
             fileName: file.name,
             status: res.$metadata.httpStatusCode,
-            success: res.$metadata.httpStatusCode < 400
+            success: res.$metadata.httpStatusCode !== undefined && res.$metadata.httpStatusCode < 400
         }
-    } catch (error: any) {
+    } catch (error) {
         console.error("Error :: uploadToS3:: ",error);
-        throw new Error("(uploadToS3) Error while uploading to S3",error.message)
+        throw new Error("(uploadToS3) Error while uploading to S3", { cause: error })
         
     }
     

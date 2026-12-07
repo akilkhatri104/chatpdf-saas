@@ -46,7 +46,7 @@ export const downloadFromS3 = async (fileKey : string) => {
             })
         }
     } catch (error) {
-        console.error("Error :: downloadFromS3 :: ",error.message);
+        console.error("Error :: downloadFromS3 :: ",error);
         return reject(error)
     }
     })
@@ -71,7 +71,7 @@ export const deleteFromS3 = async (fileKey:string) =>{
 
     } catch (error) {
         return {
-            error: error.message,
+            error: error instanceof Error ? error.message : "Failed to delete object",
             success: false
         }
     }

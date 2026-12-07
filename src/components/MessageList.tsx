@@ -1,4 +1,3 @@
-import { cn } from "@/lib/utils";
 import { Loader2, MessageSquare } from "lucide-react";
 import React, { useEffect } from "react";
 import {
@@ -9,8 +8,7 @@ import {
 } from '@/components/ai-elements/conversation';
 import { Response } from '@/components/ai-elements/response';
 import { Message, MessageContent } from "./ai-elements/message";
-import { Message as MessageType } from "ai";
-import { stat } from "fs";
+import { UIMessage as MessageType } from "ai";
 
 
 type Props = {

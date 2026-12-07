@@ -9,12 +9,13 @@ import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import PDFChatTabs from "@/components/PDFChatTabs";
 
 type Props = {
-    params: {
+    params: Promise<{
         chatId: string;
-    };
+    }>;
 };
 
-async function ChatPage({ params: { chatId } }: Props) {
+async function ChatPage({ params }: Props) {
+    const { chatId } = await params;
     const { userId } = await auth();
     if (!userId) {
         return redirect("/sign-in");
@@ -40,7 +41,7 @@ async function ChatPage({ params: { chatId } }: Props) {
         <SidebarProvider>
             <ChatSideBar chats={_chats} chatId={parseInt(chatId)} />
 
-            <main className="w-screen h-screen flex flex-row bg-gray-900 text-gray-200">
+            <main className="flex h-dvh min-w-0 flex-1 bg-gray-900 text-gray-200">
                 <SidebarTrigger className="hidden md:grid"/>
                 <PDFChatTabs currentChat={currentChat} />
             </main>

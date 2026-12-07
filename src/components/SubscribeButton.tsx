@@ -10,7 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils";
 
 type Props = {
-    variant: "link" | "default" | "destructive" | "outline" | "secondary" | "ghost" | null | undefined,
+    variant?: "link" | "default" | "destructive" | "outline" | "secondary" | "ghost" | null,
     className ?: string
 }
 
@@ -81,7 +81,10 @@ export const SubscribeButton = ({variant="default",className}: Props) => {
                 }
             };
 
-            const rzp = new (window as any).Razorpay(options);
+            const razorpayWindow = window as unknown as Window & {
+                Razorpay: new (options: object) => { open(): void };
+            };
+            const rzp = new razorpayWindow.Razorpay(options);
             rzp.open();
 
         } catch (error) {

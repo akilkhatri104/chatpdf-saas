@@ -33,7 +33,7 @@ This app lets users upload PDF documents, creates vector embeddings, and provide
 - Other libs: axios, md5, nanoid, react-dropzone
 
 ## Requirements
-- Node.js 18+ (or matching your environment)
+- Node.js 22.13+ (required by the updated PDF and AI dependencies)
 - npm / pnpm / yarn
 - Access keys for any external services you plan to use (Pinecone, S3, Clerk, Razorpay, OpenAI/Google GenAI)
 
@@ -103,6 +103,14 @@ NEXT_PUBLIC_BASE_URL=
 ```
 
 ## Running in production
+
+Dependency validation: `npm ci`, `npm test`, `npm run typecheck`, `npm run lint`, and `npm audit`.
+The build also checks TypeScript and ESLint. Configure the service environment variables before building.
+
+Security overrides keep Next.js 15 on patched PostCSS, update the legacy Drizzle loader's
+esbuild, patch the TypeScript ESLint glob matcher, and keep math/diagram rendering on
+KaTeX 0.18.2 or newer. Recheck these overrides when upgrading their parent packages.
+
 1. Build:
    npm run build
 

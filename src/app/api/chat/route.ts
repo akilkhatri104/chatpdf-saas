@@ -2,7 +2,7 @@ import { getContext } from "@/lib/context";
 import { db } from "@/lib/db";
 import { chats,messages as messagesSchema } from "@/lib/db/schema";
 import { google } from "@ai-sdk/google";
-import { streamText, Message } from "ai";
+import { streamText, convertToModelMessages, UIMessage } from "ai";
 import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
@@ -18,7 +18,7 @@ export async function POST(req: Request) {
         if(!llmModel){
             throw new Error("`GOOGLE_GENERATIVE_AI_LLM_MODEL` not configured in envrionment")
         }
-        const { messages, chatId } = await req.json();
+        const { messages, chatId }: { messages: UIMessage[]; chatId: number } = await req.json();
         console.log("Received request:: POST /api/chat :: ", { messages, chatId });
         const _chats = await db
             .select()
@@ -36,12 +36,15 @@ export async function POST(req: Request) {
         }
         const fileKey = _chats[0].fileKey;
         const lastMessage = messages[messages.length - 1];
-        console.log("Getting context for last message:: ", lastMessage.content);
-        const context = await getContext(lastMessage.content, fileKey);
+        const lastMessageText = lastMessage.parts
+            .filter(part => part.type === 'text')
+            .map(part => part.text).join('');
+        console.log("Getting context for last message:: ", lastMessageText);
+        const context = await getContext(lastMessageText, fileKey);
         console.log("Context:: ", context);
 
         const prompt = {
-            role: "system",
+            role: "system" as const,
             content: `AI assistant is a brand new, powerful, human-like artificial intelligence. The AI will be provided some context/text from a PDF and the AI will give answers based on the following instructions:
               The traits of AI include expert knowledge, helpfulness, cleverness, and articulateness.
               AI is a well-behaved and well-mannered individual.
@@ -60,7 +63,7 @@ export async function POST(req: Request) {
 
         const result = streamText({
             model: google(llmModel),
-            messages: [prompt, ...messages.filter((msg: Message) => msg.role == 'user' )],
+            messages: [prompt, ...await convertToModelMessages(messages.filter(msg => msg.role === 'user'))],
             
             onFinish: async (message) => {
                 console.log("Finished streaming:: ", message);
@@ -74,12 +77,12 @@ export async function POST(req: Request) {
 
         await db.insert(messagesSchema).values({
             role: 'user',
-            content: lastMessage.content,
+            content: lastMessageText,
             chatId: chatId,
         })
 
         console.log("Returning response:: ");
-        return result.toDataStreamResponse();
+        return result.toUIMessageStreamResponse();
     } catch (error) {
         console.error("Error:: POST /api/chat :: ", error);
         return new Response(

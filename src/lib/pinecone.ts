@@ -1,10 +1,9 @@
 import { Pinecone, PineconeRecord, RecordMetadata, } from "@pinecone-database/pinecone";
 import { downloadFromS3 } from "./s3-server";
-import { PDFLoader } from "@langchain/community/document_loaders/fs/pdf";
-import {
-    Document,
-    RecursiveCharacterTextSplitter,
-} from "@pinecone-database/doc-splitter";
+import { extractPDFPages } from "./pdf";
+import { Document } from "@langchain/core/documents";
+import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
+import { readFile } from "node:fs/promises";
 import { getEmbeddings } from "./embeddings";
 import md5 from "md5";
 import { convertToASCII } from "./utils";
@@ -39,8 +38,7 @@ export const loadS3IntoPinecone = async (fileKey: string) => {
     if (!fileName || typeof fileName !== "string") {
         throw new Error("Failed to download file from S3");
     }
-    const loader = new PDFLoader(fileName);
-    const pages = (await loader.load()) as PDFPage[];
+    const pages = await extractPDFPages(new Uint8Array(await readFile(fileName)));
     console.log("Pages loaded: ", pages);
 
     // split and segment the pages

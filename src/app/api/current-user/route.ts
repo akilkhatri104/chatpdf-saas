@@ -24,7 +24,7 @@ export async function GET() {
     } catch (error) {
         return NextResponse.json(
             {
-                error: error.message,
+                error: error instanceof Error ? error.message : "Something went wrong",
                 data: {},
                 success: false,
             },
