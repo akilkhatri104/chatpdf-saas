@@ -1,30 +1,30 @@
 import { MAX_PDF_UPLOAD_BYTES } from "@/lib/pdf-upload";
+import { readJsonBody, withApiLogging } from "@/lib/api-route";
 import { freeLimitResponse, hasReachedPdfLimit } from "@/lib/pdf-quota";
 import { authorizePdfUpload } from "@/lib/s3-server";
 import { auth } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
 
-export async function POST(request: Request) {
+export const POST = withApiLogging("pdf.authorize-upload", { message: "Could not authorize the PDF upload." }, async (request, log) => {
+    log.setStage("authenticate");
     const { userId } = await auth();
     if (!userId) {
         return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const body = await request.json().catch(() => null);
+    log.setStage("validate");
+    const body = await readJsonBody(request);
     const size = body?.size;
-    if (!Number.isInteger(size) || size <= 0 || size > MAX_PDF_UPLOAD_BYTES) {
+    if (typeof size !== "number" || !Number.isInteger(size) || size <= 0 || size > MAX_PDF_UPLOAD_BYTES) {
         return NextResponse.json({ error: "Select a PDF of 10 MB or less." }, { status: 400 });
     }
 
-    try {
-        if (await hasReachedPdfLimit(userId)) {
-            return NextResponse.json(freeLimitResponse, { status: 402 });
-        }
-        return NextResponse.json(await authorizePdfUpload(userId), {
-            headers: { "Cache-Control": "no-store" },
-        });
-    } catch (error) {
-        console.error("Failed to authorize PDF upload:", error);
-        return NextResponse.json({ error: "Could not authorize the PDF upload." }, { status: 500 });
+    log.setStage("check-quota");
+    if (await hasReachedPdfLimit(userId)) {
+        return NextResponse.json(freeLimitResponse, { status: 402 });
     }
-}
+    log.setStage("sign-upload");
+    return NextResponse.json(await authorizePdfUpload(userId), {
+        headers: { "Cache-Control": "no-store" },
+    });
+});

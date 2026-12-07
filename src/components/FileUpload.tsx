@@ -1,23 +1,32 @@
 "use client";
 
-import { uploadToS3 } from "@/lib/s3";
+import { uploadToS3, type UploadedPdf } from "@/lib/s3";
+import { ApiError, postJson } from "@/lib/api-client";
+import { createLogger, DiagnosticError } from "@/lib/logging";
 import { MAX_PDF_UPLOAD_BYTES, PDF_CONTENT_TYPE } from "@/lib/pdf-upload";
 import { useMutation } from "@tanstack/react-query";
 import { Inbox, Loader2 } from "lucide-react";
 import { useDropzone } from "react-dropzone";
-import axios from "axios";
 import { toast } from 'react-hot-toast'
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useState } from "react";
+import { Button } from "./ui/button";
+
+const logger = createLogger("pdf.upload");
+const uploadError = "Could not upload the PDF. Please try again.";
+type UploadAttempt = { file: File; uploaded?: UploadedPdf };
 
 const FileUpload = () => {
     const router = useRouter()
     const [limitReached, setLimitReached] = useState(false);
-    const { mutate, isPending } = useMutation({
-        mutationFn: async (file: File) => {
-            const upload = await uploadToS3(file);
-            const { data } = await axios.post<{ chatId: number }>("/api/create-chat", upload);
+    const { mutate, isPending, error, variables } = useMutation({
+        mutationFn: async (attempt: UploadAttempt) => {
+            attempt.uploaded ??= await uploadToS3(attempt.file);
+            const data = await postJson<{ chatId: number }>("/api/create-chat", attempt.uploaded, uploadError);
+            if (!Number.isSafeInteger(data?.chatId) || data.chatId <= 0) {
+                throw new DiagnosticError("The create-chat response did not include a valid chat ID.");
+            }
             return data;
         },
         onSuccess: ({ chatId }) => {
@@ -25,14 +34,13 @@ const FileUpload = () => {
             router.push(`/chat/${chatId}`);
         },
         onError: (error) => {
-            if (axios.isAxiosError<{ code?: string }>(error) && error.response?.data?.code === "FREE_PDF_LIMIT") {
+            if (error instanceof ApiError && error.code === "FREE_PDF_LIMIT") {
                 setLimitReached(true);
                 return;
             }
-            const message = axios.isAxiosError<{ error?: string }>(error)
-                ? error.response?.data?.error
-                : error.message;
-            toast.error(message || "Could not upload the PDF. Please try again.");
+            logger.error("upload.failed", error, {
+                requestId: error instanceof ApiError ? error.requestId : undefined,
+            });
         },
     });
     const { getInputProps, getRootProps } = useDropzone({
@@ -47,12 +55,14 @@ const FileUpload = () => {
                 return;
             }
             setLimitReached(false);
-            mutate(file);
+            mutate({ file });
         },
         onDropRejected: () => {
             toast.error("Select one PDF file.");
         },
     });
+    const canRetry = !(error instanceof ApiError) || error.status >= 500 || error.status === 429 ||
+        error.code === "S3_UPLOAD_FAILED" || error.code === "INVALID_UPLOAD_POLICY";
     return (
         <div className="p-2 rounded-xl bg-gray-800">
             <div
@@ -73,6 +83,14 @@ const FileUpload = () => {
                 )}
 
             </div>
+            {error && !limitReached && (
+                <div className="space-y-2 p-3">
+                    <p role="alert" className="text-sm">{error instanceof ApiError ? error.message : uploadError}</p>
+                    {canRetry && variables && (
+                        <Button type="button" variant="outline" onClick={() => mutate(variables)}>Retry upload</Button>
+                    )}
+                </div>
+            )}
             {limitReached && (
                 <p role="status" className="p-3 text-sm text-white">
                     You’ve used today’s free PDF. Upload again after midnight UTC or{" "}

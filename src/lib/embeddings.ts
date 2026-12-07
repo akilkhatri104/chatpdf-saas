@@ -1,37 +1,27 @@
 import { GoogleGenAI } from "@google/genai";
+import { DiagnosticError } from "./logging";
 
+const embeddingDimensions = 1536;
 
-export async function getEmbeddings(text : string){
-    try {
-        const apiKey = process.env.GOOGLE_GENERATIVE_AI_API_KEY
-        if(!apiKey){
-            throw new Error("`GOOGLE_GENERATIVE_AI_API_KEY` not configured in enviromnet")
-        }
-        const embeddingModel = process.env.GOOGLE_GENERATIVE_AI_EMBEDDING_MODEL
-        if(!embeddingModel){
-            throw new Error("`GOOGLE_GENERATIVE_AI_EMBEDDING_MODEL` not configured in environment")
-        }
+export async function getEmbeddings(text: string) {
+    const apiKey = process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+    if (!apiKey) throw new DiagnosticError("GOOGLE_GENERATIVE_AI_API_KEY is not configured.");
 
-        const gemini = new GoogleGenAI({apiKey})
-        text = text.replace(/\n/g,' ')
-        if(text.length === 0){
-            throw new Error("No text given")
-        }
-        const response = await gemini.models.embedContent({
-            model: embeddingModel,
-            contents: text.replace(/\n/g,' '),
-            config: {
-                outputDimensionality: 1536
-            }
-        })
+    const embeddingModel = process.env.GOOGLE_GENERATIVE_AI_EMBEDDING_MODEL;
+    if (!embeddingModel) throw new DiagnosticError("GOOGLE_GENERATIVE_AI_EMBEDDING_MODEL is not configured.");
 
-        if(!response || !response.embeddings || !Array.isArray(response.embeddings)){
-            throw new Error('Error while creating embeddings')
-        }
+    const contents = text.replace(/\n/g, " ");
+    if (!contents.trim()) throw new DiagnosticError("Embedding input was empty.");
 
-        return response.embeddings[0].values;
-    } catch (error) {
-        console.error("Error:: getEmbeddings :: ",error);
-        throw error        
+    const gemini = new GoogleGenAI({ apiKey });
+    const response = await gemini.models.embedContent({
+        model: embeddingModel,
+        contents,
+        config: { outputDimensionality: embeddingDimensions },
+    });
+    const values = response.embeddings?.[0]?.values;
+    if (!values || values.length !== embeddingDimensions || !values.every(Number.isFinite)) {
+        throw new DiagnosticError("Google returned an invalid embedding vector.");
     }
+    return values;
 }

@@ -7,7 +7,7 @@ type Props = {
 }
 
 const Provider = ({children}: Props) => {
-    const queryClient = new QueryClient()
+    const [queryClient] = React.useState(() => new QueryClient())
   return ( 
     <QueryClientProvider client={queryClient}>
         {children}

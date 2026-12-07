@@ -8,15 +8,17 @@ import { type BillingStatus, billingStatus, isSubscriptionStatus, paidCoverage, 
 import { db } from "@/lib/db";
 import { type DrizzleUserSubscription, userSubscriptions } from "@/lib/db/schema";
 import { verifyRazorpaySignature } from "@/lib/razorpay-signatures";
+import { createLogger, DiagnosticError } from "@/lib/logging";
 
 const checkoutLeaseMs = 2 * 60 * 1000;
 const checkoutExpirySeconds = 60 * 60;
+const logger = createLogger("billing.razorpay");
 type StatusResult = { status: BillingStatus } | { error: string };
 
 function razorpayConfig() {
     const keyId = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
     const keySecret = process.env.RAZORPAY_KEY_SECRET;
-    if (!keyId || !keySecret) throw new Error("Razorpay is not configured");
+    if (!keyId || !keySecret) throw new DiagnosticError("Razorpay credentials are not configured.");
     return { keyId, keySecret, client: new Razorpay({ key_id: keyId, key_secret: keySecret }) };
 }
 
@@ -38,7 +40,7 @@ async function reconcileSubscription(subscription: DrizzleUserSubscription) {
         if (remote.id !== subscriptionId || remote.plan_id !== subscription.razorpayPlanId ||
             !isSubscriptionStatus(remote.status) ||
             !Number.isSafeInteger(remote.paid_count) || remote.paid_count < 0) {
-            throw new Error("Unexpected Razorpay subscription state");
+            throw new DiagnosticError("Unexpected Razorpay subscription state.");
         }
 
         const currentEnd = providerDate(remote.current_end);
@@ -64,7 +66,7 @@ async function reconcileSubscription(subscription: DrizzleUserSubscription) {
         if (!latest || latest.razorpaySubscriptionId !== subscriptionId) return latest;
         subscription = latest;
     }
-    throw new Error("Concurrent subscription update");
+    throw new DiagnosticError("Unable to reconcile after concurrent subscription updates.");
 }
 
 export async function getBillingStatus(userId: string, refresh = false) {
@@ -84,7 +86,7 @@ export async function hasProAccess(userId: string) {
         try {
             return billingStatus(await reconcileSubscription(subscription)).hasPro;
         } catch (error) {
-            console.error("Could not reconcile subscription for upload", error);
+            throw new DiagnosticError("Could not confirm subscription entitlements for upload.", { cause: error });
         }
     }
     return false;
@@ -93,7 +95,7 @@ export async function hasProAccess(userId: string) {
 export async function startCheckout(userId: string): Promise<StatusResult | { keyId: string; subscriptionId: string }> {
     const { keyId, client } = razorpayConfig();
     const planId = process.env.RAZORPAY_PRO_PLAN_ID;
-    if (!planId) throw new Error("Razorpay plan is not configured");
+    if (!planId) throw new DiagnosticError("RAZORPAY_PRO_PLAN_ID is not configured.");
 
     let subscription = await getSubscription(userId);
     if (subscription?.razorpaySubscriptionId) {
@@ -150,11 +152,15 @@ export async function startCheckout(userId: string): Promise<StatusResult | { ke
             billingVersion: sql`${userSubscriptions.billingVersion} + 1`,
         }).where(and(eq(userSubscriptions.id, claim.id), eq(userSubscriptions.checkoutClaim, checkoutClaim)))
             .returning({ id: userSubscriptions.id });
-        if (!saved) throw new Error("Checkout claim expired");
+        if (!saved) throw new DiagnosticError("Checkout claim expired.");
         return { keyId, subscriptionId: remote.id };
     } catch (error) {
-        await db.update(userSubscriptions).set({ checkoutClaim: null, checkoutClaimedAt: null })
-            .where(and(eq(userSubscriptions.id, claim.id), eq(userSubscriptions.checkoutClaim, checkoutClaim)));
+        try {
+            await db.update(userSubscriptions).set({ checkoutClaim: null, checkoutClaimedAt: null })
+                .where(and(eq(userSubscriptions.id, claim.id), eq(userSubscriptions.checkoutClaim, checkoutClaim)));
+        } catch (cleanupError) {
+            logger.error("checkout.claim-release-failed", cleanupError);
+        }
         throw error;
     }
 }
@@ -186,7 +192,7 @@ export async function verifyCheckout(userId: string, response: {
         // paid billing cycle unlocks Pro.
         return { status: billingStatus(await reconcileSubscription(verified)) };
     } catch (error) {
-        console.error("Checkout awaits Razorpay reconciliation", error);
+        logger.error("checkout.reconciliation-deferred", error);
         return { status: billingStatus(verified) };
     }
 }

@@ -22,7 +22,8 @@ import {
 } from "@/components/ui/sidebar";
 import { Input } from "./ui/input";
 import toast from "react-hot-toast";
-import axios from "axios";
+import { ApiError, postJson } from "@/lib/api-client";
+import { createLogger } from "@/lib/logging";
 import { useRouter } from "next/navigation";
 import { SubscribeButton } from "./SubscribeButton";
 
@@ -32,36 +33,47 @@ type Props = {
 };
 
 const menuItemClass = "flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 outline-none focus:bg-accent focus:text-accent-foreground";
+const logger = createLogger("chat.actions");
 
 function ChatActions({ chat }: { chat: DrizzleChat }) {
     const router = useRouter();
     const triggerRef = useRef<HTMLButtonElement>(null);
     const [action, setAction] = useState<"rename" | "delete">("rename");
     const [dialogOpen, setDialogOpen] = useState(false);
+    const [pending, setPending] = useState(false);
+    const [failure, setFailure] = useState<string | null>(null);
     const isRename = action === "rename";
     const chatName = chat.chatName || chat.pdfName;
 
     function openDialog(action: "rename" | "delete") {
         setAction(action);
+        setFailure(null);
         setDialogOpen(true);
     }
 
     async function handleSubmit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
+        if (pending) return;
         const payload = isRename
             ? { chatId: chat.id, chatName: new FormData(event.currentTarget).get("chatName") }
             : { chatId: chat.id };
 
-        setDialogOpen(false);
-        toast(isRename ? "Renaming Chat..." : "Deleting Chat...");
+        const fallback = isRename ? "Could not rename the chat." : "Could not delete the chat.";
+        setFailure(null);
+        setPending(true);
         try {
-            const response = await axios.post(isRename ? "/api/rename-chat" : "/api/delete-chat", payload);
-            if (response.status !== 200) throw new Error(response.data.error);
-
+            await postJson(isRename ? "/api/rename-chat" : "/api/delete-chat", payload, fallback);
+            setDialogOpen(false);
             toast.success(isRename ? "Chat Renamed!" : "Chat Deleted!");
             router.refresh();
         } catch (error) {
-            toast.error(error instanceof Error ? error.message : `Failed to ${action} chat`);
+            logger.error(`${action}.failed`, error, {
+                chatId: chat.id,
+                requestId: error instanceof ApiError ? error.requestId : undefined,
+            });
+            setFailure(error instanceof ApiError ? error.message : fallback);
+        } finally {
+            setPending(false);
         }
     }
 
@@ -95,7 +107,7 @@ function ChatActions({ chat }: { chat: DrizzleChat }) {
                 </DropdownMenu.Portal>
             </DropdownMenu.Root>
 
-            <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+            <Dialog open={dialogOpen} onOpenChange={open => { if (!pending) setDialogOpen(open); }}>
                 <DialogContent
                     onCloseAutoFocus={(event) => {
                         event.preventDefault();
@@ -112,14 +124,15 @@ function ChatActions({ chat }: { chat: DrizzleChat }) {
                     </DialogHeader>
                     <form onSubmit={handleSubmit} className="space-y-3">
                         {isRename && (
-                            <Input name="chatName" aria-label="Chat name" placeholder="Chat name" defaultValue={chatName} />
+                            <Input name="chatName" aria-label="Chat name" placeholder="Chat name" defaultValue={chatName} required disabled={pending} />
                         )}
+                        {failure && <p role="alert" className="text-sm text-red-300">{failure}</p>}
                         <DialogFooter>
                             <DialogClose asChild>
-                                <Button type="button">Cancel</Button>
+                                <Button type="button" disabled={pending}>Cancel</Button>
                             </DialogClose>
-                            <Button type="submit" variant={isRename ? "default" : "destructive"}>
-                                {isRename ? "Save" : "Delete"}
+                            <Button type="submit" variant={isRename ? "default" : "destructive"} disabled={pending}>
+                                {pending ? (isRename ? "Saving…" : "Deleting…") : (isRename ? "Save" : "Delete")}
                             </Button>
                         </DialogFooter>
                     </form>

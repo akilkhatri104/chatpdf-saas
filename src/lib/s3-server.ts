@@ -1,10 +1,11 @@
 import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
-import { DeleteObjectCommand, GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, NoSuchKey, S3Client } from "@aws-sdk/client-s3";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import type { NodeJsClient } from "@smithy/types";
-import { MAX_PDF_UPLOAD_BYTES, PDF_CONTENT_TYPE } from "./pdf-upload";
+import { InvalidPdfUploadError, MAX_PDF_UPLOAD_BYTES, PDF_CONTENT_TYPE } from "./pdf-upload";
+import { DiagnosticError } from "./logging";
 
 const s3 = new S3Client({
     region: process.env.AWS_REGION,
@@ -13,7 +14,7 @@ const s3 = new S3Client({
 
 function getBucketName() {
     const bucket = process.env.AWS_BUCKET_NAME;
-    if (!bucket) throw new Error("AWS_BUCKET_NAME is not configured.");
+    if (!bucket) throw new DiagnosticError("AWS_BUCKET_NAME is not configured.");
     return bucket;
 }
 
@@ -49,24 +50,21 @@ export async function downloadFromS3(fileKey: string) {
     const { Body, ContentLength } = await s3.send(new GetObjectCommand({
         Bucket: getBucketName(),
         Key: fileKey,
-    }));
+    })).catch(error => {
+        if (error instanceof NoSuchKey) {
+            throw new InvalidPdfUploadError("The uploaded PDF is missing. Please upload it again.", { cause: error });
+        }
+        throw error;
+    });
 
     if (!Body || !ContentLength || ContentLength > MAX_PDF_UPLOAD_BYTES) {
         Body?.destroy();
-        throw new Error("The uploaded PDF is missing, empty, or exceeds the size limit.");
+        throw new InvalidPdfUploadError("Select a non-empty PDF of 10 MB or less.");
     }
 
     return Body.transformToByteArray();
 }
 
 export async function deleteFromS3(fileKey: string) {
-    try {
-        await s3.send(new DeleteObjectCommand({ Bucket: getBucketName(), Key: fileKey }));
-        return { success: true as const };
-    } catch (error) {
-        return {
-            error: error instanceof Error ? error.message : "Failed to delete object",
-            success: false as const,
-        };
-    }
+    await s3.send(new DeleteObjectCommand({ Bucket: getBucketName(), Key: fileKey }));
 }
