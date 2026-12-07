@@ -1,6 +1,6 @@
 import { Errors, Pinecone } from "@pinecone-database/pinecone";
 import { InvalidPDFException, PasswordException } from "pdf-parse";
-import { downloadFromS3 } from "./s3-server";
+import { downloadFromCloudinary } from "./cloudinary-server";
 import { extractPDFPages } from "./pdf";
 import { InvalidPdfUploadError } from "./pdf-upload";
 import { Document } from "@langchain/core/documents";
@@ -28,8 +28,8 @@ export function getPdfIndex() {
     return getPineconeClient().index(getPdfIndexName());
 }
 
-export async function loadS3IntoPinecone(fileKey: string) {
-    const data = await downloadFromS3(fileKey);
+export async function loadPdfIntoPinecone(fileKey: string) {
+    const data = await downloadFromCloudinary(fileKey);
     const pages = await extractPDFPages(data).catch(error => {
         if (error instanceof InvalidPDFException || error instanceof PasswordException) {
             throw new InvalidPdfUploadError("Select a valid PDF without password protection.", { cause: error });

@@ -10,7 +10,7 @@ type UploadPolicy = {
     fileKey: string;
 };
 
-export async function uploadToS3(file: File): Promise<UploadedPdf> {
+export async function uploadToCloudinary(file: File): Promise<UploadedPdf> {
     const policyResponse = await fetch("/api/uploads", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -27,14 +27,17 @@ export async function uploadToS3(file: File): Promise<UploadedPdf> {
     for (const [name, value] of Object.entries<string>(policy.fields)) {
         form.append(name, value);
     }
-    // S3 expects the file to be the final field.
     form.append("file", file.slice(0, file.size, PDF_CONTENT_TYPE), file.name);
 
     const uploadResponse = await fetch(policy.url, { method: "POST", body: form }).catch(error => {
-        throw new DiagnosticError("The PDF upload could not reach S3.", { cause: error });
+        throw new DiagnosticError("The PDF upload could not reach Cloudinary.", { cause: error });
     });
-    if (!uploadResponse.ok) {
-        throw new ApiError("Could not upload the PDF. Please try again.", uploadResponse.status, requestId, "S3_UPLOAD_FAILED");
+    if (uploadResponse.status === 401 || uploadResponse.status === 403) {
+        throw new ApiError("Cloudinary rejected the upload. Check the configured API credentials and permissions.", uploadResponse.status, requestId, "CLOUDINARY_UPLOAD_FAILED");
+    }
+    const uploaded = uploadResponse.ok ? await uploadResponse.json().catch(() => null) : null;
+    if (uploaded?.public_id !== policy.fileKey || uploaded?.resource_type !== "raw") {
+        throw new ApiError("Could not upload the PDF. Please try again.", uploadResponse.status, requestId, "CLOUDINARY_UPLOAD_FAILED");
     }
 
     return { fileKey: policy.fileKey, fileName: file.name };

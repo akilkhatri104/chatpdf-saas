@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -89,7 +90,7 @@ test("chat routes require the authenticated owner in their SQL before exposing d
             operations.push(`delete vectors ${fileKey}`);
             return { success: true };
         } },
-        "@/lib/s3-server": { deleteFromS3: async fileKey => {
+        "@/lib/cloudinary-server": { deleteFromCloudinary: async fileKey => {
             operations.push(`delete PDF ${fileKey}`);
             return { success: true };
         } },
@@ -200,9 +201,9 @@ test("a chat deletion retries both storage cleanups while retaining the database
             },
         } }) },
         "@clerk/nextjs/server": { auth: async () => ({ userId: owner }) },
-        "@/lib/s3-server": { deleteFromS3: async () => {
+        "@/lib/cloudinary-server": { deleteFromCloudinary: async () => {
             operations.push("delete PDF");
-            if (failStorage) throw new Error("S3 failure");
+            if (failStorage) throw new Error("Cloudinary failure");
         } },
         "@/lib/pinecone": { deletePineconeNameSpace: async () => { operations.push("delete vectors"); } },
     }).POST;
@@ -223,8 +224,8 @@ test("upload logs the indexing and quota cleanup failures under the same request
         "@/lib/db/schema": schema,
         "@/lib/db": { db: drizzle({ client: { query: async () => ({ rows: [] }) } }) },
         "@clerk/nextjs/server": { auth: async () => ({ userId: owner }) },
-        "@/lib/s3-server": { isUserUploadKey: () => true, getS3Url: () => "https://example.test/fixture.pdf" },
-        "@/lib/pinecone": { loadS3IntoPinecone: async () => { throw new logging.DiagnosticError("Indexing failed."); } },
+        "@/lib/cloudinary-server": { isUserUploadKey: () => true, getCloudinaryUrl: () => "https://example.test/fixture.pdf" },
+        "@/lib/pinecone": { loadPdfIntoPinecone: async () => { throw new logging.DiagnosticError("Indexing failed."); } },
         "@/lib/pdf-quota": {
             reservePdfUpload: async () => ({ allowed: true, day: "2026-01-01" }),
             releasePdfUpload: async () => { throw new logging.DiagnosticError("Quota release failed."); },
@@ -238,21 +239,30 @@ test("upload logs the indexing and quota cleanup failures under the same request
     assert.equal(entries[1].stage, "index-pdf");
 });
 
-test("S3 upload authorization signs only the issued PDF key, enforces size, and withholds the secret", async () => {
-    const secret = "test-fixture-secret-that-must-stay-on-the-server";
-    const aws = require("@aws-sdk/client-s3");
-    function FixtureS3Client(config) {
-        return new aws.S3Client({
-            ...config,
-            credentials: { accessKeyId: "test-fixture-access-key", secretAccessKey: secret },
-        });
-    }
-    const s3 = loadSource("lib/s3-server.ts", {
-        "server-only": {},
-        "@aws-sdk/client-s3": { ...aws, S3Client: FixtureS3Client },
-        "./pdf-upload": pdfUpload,
-    }, { AWS_REGION: "us-east-1", AWS_BUCKET_NAME: "chatpdf-fixture" });
+const cloudinaryEnv = {
+    CLOUDINARY_CLOUD_NAME: "chatpdf-fixture",
+    CLOUDINARY_API_KEY: "fixture-key",
+    CLOUDINARY_API_SECRET: "test-fixture-secret-that-must-stay-on-the-server",
+};
 
+function loadCloudinaryStorage(dependencies = {}, env = cloudinaryEnv) {
+    return loadSource("lib/cloudinary-server.ts", {
+        "server-only": {},
+        "./pdf-upload": pdfUpload,
+        ...dependencies,
+    }, env);
+}
+
+test("Cloudinary upload authorization rejects an API key copied into the secret setting", () => {
+    const storage = loadCloudinaryStorage({}, {
+        ...cloudinaryEnv,
+        CLOUDINARY_API_SECRET: cloudinaryEnv.CLOUDINARY_API_KEY,
+    });
+    assert.throws(() => storage.authorizePdfUpload(owner), { message: /configured values are identical/ });
+});
+
+test("Cloudinary upload authorization signs a PDF key in chatpdf, checks size, and withholds the secret", async () => {
+    const storage = loadCloudinaryStorage();
     let userId = null;
     const dependencies = {
         "@clerk/nextjs/server": { auth: async () => ({ userId }) },
@@ -261,10 +271,10 @@ test("S3 upload authorization signs only the issued PDF key, enforces size, and 
             hasReachedPdfLimit: async () => false,
             reservePdfUpload: () => assert.fail("Rejected uploads must never reserve quota"),
         },
-        "@/lib/s3-server": s3,
+        "@/lib/cloudinary-server": storage,
         "@/lib/db": {},
         "@/lib/db/schema": schema,
-        "@/lib/pinecone": { loadS3IntoPinecone: () => assert.fail("Rejected uploads must never be indexed") },
+        "@/lib/pinecone": { loadPdfIntoPinecone: () => assert.fail("Rejected uploads must never be indexed") },
     };
     const authorize = loadSource("app/api/uploads/route.ts", dependencies).POST;
     const createChat = loadSource("app/api/create-chat/route.ts", dependencies).POST;
@@ -272,25 +282,79 @@ test("S3 upload authorization signs only the issued PDF key, enforces size, and 
     userId = owner;
     assert.equal((await authorize(post({ size: pdfUpload.MAX_PDF_UPLOAD_BYTES + 1 }))).status, 400);
 
-    const before = Date.now();
+    const before = Math.floor(Date.now() / 1000);
     const response = await authorize(post({ size: 500 }));
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("Cache-Control"), "no-store");
     const body = await response.json();
-    assert.equal(JSON.stringify(body).includes(secret), false);
-    assert.equal(body.fields.key, body.fileKey);
-    assert.equal(s3.isUserUploadKey(body.fileKey, owner), true);
-    assert.equal(s3.isUserUploadKey(body.fileKey, nonOwner), false);
-    const policy = JSON.parse(Buffer.from(body.fields.Policy, "base64").toString("utf8"));
-    assert.ok(Date.parse(policy.expiration) >= before + 299_000);
-    assert.ok(Date.parse(policy.expiration) <= Date.now() + 300_000);
-    assert.ok(policy.conditions.some(condition => condition.key === body.fileKey));
-    assert.ok(policy.conditions.some(condition => condition["Content-Type"] === pdfUpload.PDF_CONTENT_TYPE));
-    assert.ok(policy.conditions.some(condition => Array.isArray(condition) &&
-        condition.join(",") === `content-length-range,1,${pdfUpload.MAX_PDF_UPLOAD_BYTES}`));
+    assert.equal(JSON.stringify(body).includes(cloudinaryEnv.CLOUDINARY_API_SECRET), false);
+    assert.equal(body.url, "https://api.cloudinary.com/v1_1/chatpdf-fixture/raw/upload");
+    assert.match(body.fileKey, /^chatpdf\/[\da-f-]+\.pdf$/);
+    assert.equal(storage.isUserUploadKey(body.fileKey, owner), true);
+    assert.equal(storage.isUserUploadKey(body.fileKey, nonOwner), false);
+    const { api_key, signature, ...params } = body.fields;
+    assert.equal(api_key, cloudinaryEnv.CLOUDINARY_API_KEY);
+    assert.deepEqual(params, {
+        allowed_formats: "pdf",
+        asset_folder: "chatpdf",
+        overwrite: "false",
+        public_id: body.fileKey,
+        timestamp: params.timestamp,
+        type: "upload",
+    });
+    assert.ok(Number(params.timestamp) >= before && Number(params.timestamp) <= Math.floor(Date.now() / 1000));
+    const signatureInput = `allowed_formats=pdf&asset_folder=chatpdf&overwrite=false&public_id=${body.fileKey}&timestamp=${params.timestamp}&type=upload`;
+    assert.equal(signature, createHash("sha1").update(signatureInput + cloudinaryEnv.CLOUDINARY_API_SECRET).digest("hex"));
 
     const upload = { fileKey: body.fileKey, fileName: "fixture.pdf" };
     userId = nonOwner;
     assert.equal((await createChat(post(upload))).status, 404);
     assert.equal((await createChat(post({ ...upload, fileKey: key }))).status, 404);
+});
+
+test("Cloudinary PDF downloads enforce the byte limit even without a Content-Length header", async t => {
+    const storage = loadCloudinaryStorage();
+    const { fileKey } = storage.authorizePdfUpload(owner);
+    const url = `https://res.cloudinary.com/chatpdf-fixture/raw/upload/v1/${fileKey}`;
+    const pdf = Buffer.from("%PDF-1.4\n");
+    let response = new Response(pdf);
+    t.mock.method(globalThis, "fetch", async input => {
+        assert.equal(input, url);
+        return response;
+    });
+    assert.deepEqual(await storage.downloadFromCloudinary(fileKey), pdf);
+
+    response = new Response(null, { status: 404 });
+    await assert.rejects(storage.downloadFromCloudinary(fileKey), { message: /missing/ });
+
+    response = new Response(null, { status: 401 });
+    await assert.rejects(storage.downloadFromCloudinary(fileKey), pdfUpload.PdfDeliveryDeniedError);
+
+    let canceled = false;
+    response = new Response(new ReadableStream({
+        pull(controller) { controller.enqueue(new Uint8Array(pdfUpload.MAX_PDF_UPLOAD_BYTES / 2)); },
+        cancel() { canceled = true; },
+    }));
+    await assert.rejects(storage.downloadFromCloudinary(fileKey), { message: /10 MB or less/ });
+    assert.equal(canceled, true);
+});
+
+test("Cloudinary deletion ignores legacy S3 keys and accepts a retried deletion", async () => {
+    const cloudinary = require("cloudinary").v2;
+    const calls = [];
+    const storage = loadCloudinaryStorage({
+        cloudinary: { v2: {
+            utils: cloudinary.utils,
+            config: () => {},
+            uploader: { destroy: async (...args) => {
+                calls.push(args);
+                return { result: "not found" };
+            } },
+        } },
+    });
+    await storage.deleteFromCloudinary(key);
+    assert.deepEqual(calls, []);
+    const { fileKey } = storage.authorizePdfUpload(owner);
+    await storage.deleteFromCloudinary(fileKey);
+    assert.deepEqual(calls, [[fileKey, { resource_type: "raw", type: "upload", invalidate: true }]]);
 });

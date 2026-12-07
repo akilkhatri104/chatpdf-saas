@@ -1,9 +1,9 @@
 import { readJsonBody, withApiLogging } from "@/lib/api-route";
 import { isChatId, ownedChat } from "@/lib/chat-access";
+import { deleteFromCloudinary } from "@/lib/cloudinary-server";
 import { db } from "@/lib/db";
 import { chats, messages } from "@/lib/db/schema";
 import { deletePineconeNameSpace } from "@/lib/pinecone";
-import { deleteFromS3 } from "@/lib/s3-server";
 import { auth } from "@clerk/nextjs/server";
 import { inArray } from "drizzle-orm";
 
@@ -25,10 +25,10 @@ export const POST = withApiLogging("chat.delete", { message: "Could not delete t
     // Keep the row until both cleanups finish so an interrupted deletion can be retried.
     log.setStage("delete-storage");
     const [pdf, vectors] = await Promise.allSettled([
-        deleteFromS3(chat.fileKey),
+        deleteFromCloudinary(chat.fileKey),
         deletePineconeNameSpace(chat.fileKey),
     ]);
-    if (pdf.status === "rejected") log.error("delete.s3-failed", pdf.reason, { chatId });
+    if (pdf.status === "rejected") log.error("delete.cloudinary-failed", pdf.reason, { chatId });
     if (vectors.status === "rejected") log.error("delete.pinecone-failed", vectors.reason, { chatId });
     if (pdf.status === "rejected" || vectors.status === "rejected") {
         return Response.json({ error: "Could not delete all chat files. Please try again." }, { status: 503 });

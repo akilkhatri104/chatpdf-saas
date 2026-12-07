@@ -13,7 +13,7 @@ This app lets users upload PDF documents, creates vector embeddings, and provide
 - Vector storage and retrieval (Pinecone / other)
 - Conversational QA over documents (LLM + retrieval)
 - User authentication (Clerk)
-- File storage (S3-compatible) and optional Neon DB for metadata
+- Cloudinary file storage and Neon DB for metadata
 - Payment integration (Razorpay) — optional
 - Admin/usage dashboard hooks
 - Drizzle ORM for DB schema management
@@ -25,7 +25,7 @@ This app lets users upload PDF documents, creates vector embeddings, and provide
 - TailwindCSS
 - LangChain / @langchain packages
 - Pinecone (vector DB) or alternative
-- AWS S3 (or S3-compatible) for file storage
+- Cloudinary for PDF storage
 - NeonDB + Drizzle ORM for relational metadata
 - Clerk for authentication
 - Razorpay for payments (optional)
@@ -35,7 +35,7 @@ This app lets users upload PDF documents, creates vector embeddings, and provide
 ## Requirements
 - Node.js 22.13+ (required by the updated PDF and AI dependencies)
 - npm / pnpm / yarn
-- Access keys for any external services you plan to use (Pinecone, S3, Clerk, Razorpay, OpenAI/Google GenAI)
+- Access keys for any external services you plan to use (Pinecone, Cloudinary, Clerk, Razorpay, OpenAI/Google GenAI)
 
 ## Installation (local)
 1. Clone the repo:
@@ -75,12 +75,10 @@ NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL=
 # NeonDB
 DATABASE_URL=
 
-# AWS S3 (server only)
-AWS_BUCKET_NAME=
-AWS_REGION=
-# Optional when the server uses an IAM role or an AWS profile
-AWS_ACCESS_KEY_ID=
-AWS_SECRET_ACCESS_KEY=
+# Cloudinary (server only)
+CLOUDINARY_CLOUD_NAME=
+CLOUDINARY_API_KEY=
+CLOUDINARY_API_SECRET=
 
 # PineconeDB
 PINECONE_ENVIRONMENT=
@@ -102,31 +100,24 @@ RAZORPAY_WEBHOOK_SECRET=
 NEXT_PUBLIC_BASE_URL=
 ```
 
-### S3 uploads
+### Cloudinary uploads
 
-The browser obtains a five-minute S3 POST policy for a single PDF from the app. Set
-`AWS_BUCKET_NAME` and `AWS_REGION` on the server. Prefer a least-privilege IAM
-role with `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject` for the
-`uploads/*` prefix. When using environment credentials, provide
-`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` on the server. Omit both when
-using an IAM role or profile.
+Set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET`
+from your Cloudinary product environment in `.env.local` and in your deployment
+settings. Copy the API Key and its paired API Secret from the API Keys page in
+the Cloudinary Console. Use a product environment with dynamic folders. The app
+signs direct browser uploads and saves each PDF as a raw asset in the `chatpdf/` folder.
+The API secret stays on the server. The app checks the 10 MB limit before
+authorizing the upload and again before indexing the stored PDF.
 
-In the S3 bucket's CORS configuration, allow `POST` from your exact app origin.
-For example, append this rule and replace the example origin with your own.
+The in-app PDF viewer uses a Cloudinary delivery URL. If PDF delivery is
+disabled, enable **Allow delivery of PDF and ZIP files** in the Security
+settings of the Cloudinary Console. [Cloudinary PDF delivery docs](https://cloudinary.com/documentation/pdf_optimization#delivering_pdfs)
 
-```json
-[
-  {
-    "AllowedOrigins": ["https://chat.example.com", "http://localhost:3000"],
-    "AllowedMethods": ["POST"],
-    "AllowedHeaders": ["Content-Type"]
-  }
-]
-```
-
-Revoke any AWS access key previously used by the browser uploader. Replace
-the old public AWS variables in your local and deployment configuration, then
-rebuild and redeploy.
+You can remove the `AWS_*` variables from your local and deployment settings
+when switching to Cloudinary. Existing chats retain their messages and indexed
+text. Their previews still depend on the original S3 URLs. Restoring an
+unavailable preview requires a copy of the original PDF.
 
 ## Running in production
 

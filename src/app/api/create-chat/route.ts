@@ -1,10 +1,10 @@
 import { readJsonBody, withApiLogging } from "@/lib/api-route";
+import { getCloudinaryUrl, isUserUploadKey } from "@/lib/cloudinary-server";
 import { db } from "@/lib/db";
 import { chats } from "@/lib/db/schema";
-import { loadS3IntoPinecone } from "@/lib/pinecone";
-import { InvalidPdfUploadError } from "@/lib/pdf-upload";
+import { loadPdfIntoPinecone } from "@/lib/pinecone";
+import { InvalidPdfUploadError, PdfDeliveryDeniedError } from "@/lib/pdf-upload";
 import { freeLimitResponse, releasePdfUpload, reservePdfUpload } from "@/lib/pdf-quota";
-import { getS3Url, isUserUploadKey } from "@/lib/s3-server";
 import { auth } from "@clerk/nextjs/server";
 import { and, eq } from "drizzle-orm";
 
@@ -31,8 +31,8 @@ export const POST = withApiLogging("chat.create", { message: "Could not create t
 
     try {
         log.setStage("index-pdf");
-        const pdfUrl = getS3Url(fileKey);
-        await loadS3IntoPinecone(fileKey);
+        const pdfUrl = getCloudinaryUrl(fileKey);
+        await loadPdfIntoPinecone(fileKey);
         log.setStage("save-chat");
         const [chat] = await db.insert(chats).values({
             fileKey,
@@ -52,6 +52,10 @@ export const POST = withApiLogging("chat.create", { message: "Could not create t
         if (error instanceof InvalidPdfUploadError) {
             log.setStage("invalid-pdf");
             return Response.json({ error: error.message }, { status: 422 });
+        }
+        if (error instanceof PdfDeliveryDeniedError) {
+            log.setStage("pdf-delivery-denied");
+            return Response.json({ error: error.message }, { status: 503 });
         }
         throw error;
     }

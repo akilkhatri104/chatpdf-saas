@@ -1,6 +1,6 @@
 "use client";
 
-import { uploadToS3, type UploadedPdf } from "@/lib/s3";
+import { uploadToCloudinary, type UploadedPdf } from "@/lib/cloudinary-upload";
 import { ApiError, postJson } from "@/lib/api-client";
 import { createLogger, DiagnosticError } from "@/lib/logging";
 import { MAX_PDF_UPLOAD_BYTES, PDF_CONTENT_TYPE } from "@/lib/pdf-upload";
@@ -22,7 +22,7 @@ const FileUpload = () => {
     const [limitReached, setLimitReached] = useState(false);
     const { mutate, isPending, error, variables } = useMutation({
         mutationFn: async (attempt: UploadAttempt) => {
-            attempt.uploaded ??= await uploadToS3(attempt.file);
+            attempt.uploaded ??= await uploadToCloudinary(attempt.file);
             const data = await postJson<{ chatId: number }>("/api/create-chat", attempt.uploaded, uploadError);
             if (!Number.isSafeInteger(data?.chatId) || data.chatId <= 0) {
                 throw new DiagnosticError("The create-chat response did not include a valid chat ID.");
@@ -62,7 +62,7 @@ const FileUpload = () => {
         },
     });
     const canRetry = !(error instanceof ApiError) || error.status >= 500 || error.status === 429 ||
-        error.code === "S3_UPLOAD_FAILED" || error.code === "INVALID_UPLOAD_POLICY";
+        error.code === "CLOUDINARY_UPLOAD_FAILED" || error.code === "INVALID_UPLOAD_POLICY";
     return (
         <div className="p-2 rounded-xl bg-gray-800">
             <div

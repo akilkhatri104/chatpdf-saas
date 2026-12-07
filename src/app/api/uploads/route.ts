@@ -1,7 +1,7 @@
 import { MAX_PDF_UPLOAD_BYTES } from "@/lib/pdf-upload";
 import { readJsonBody, withApiLogging } from "@/lib/api-route";
 import { freeLimitResponse, hasReachedPdfLimit } from "@/lib/pdf-quota";
-import { authorizePdfUpload } from "@/lib/s3-server";
+import { authorizePdfUpload } from "@/lib/cloudinary-server";
 import { auth } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
 
@@ -24,7 +24,7 @@ export const POST = withApiLogging("pdf.authorize-upload", { message: "Could not
         return NextResponse.json(freeLimitResponse, { status: 402 });
     }
     log.setStage("sign-upload");
-    return NextResponse.json(await authorizePdfUpload(userId), {
+    return NextResponse.json(authorizePdfUpload(userId), {
         headers: { "Cache-Control": "no-store" },
     });
 });
