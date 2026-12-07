@@ -1,78 +1,59 @@
-import { hasReachedFreePlanLimit, isSubscriptionActive } from "@/lib/razorpay";
 import { db } from "@/lib/db";
 import { chats } from "@/lib/db/schema";
 import { loadS3IntoPinecone } from "@/lib/pinecone";
-import { getS3Url } from "@/lib/s3";
+import { freeLimitResponse, releasePdfUpload, reservePdfUpload } from "@/lib/pdf-quota";
+import { getS3Url, isUserUploadKey } from "@/lib/s3-server";
 import { auth } from "@clerk/nextjs/server";
-import { NextRequest, NextResponse } from "next/server";
-import { deleteFromS3 } from "@/lib/s3-server";
+import { and, eq } from "drizzle-orm";
+import { NextResponse } from "next/server";
 
-export async function POST(req: NextRequest) {
-    const body = await req.json();
-    const { fileKey, fileName } = body;
-    let err = false;
+export async function POST(request: Request) {
     try {
         const { userId } = await auth();
         if (!userId) {
-            err = true;
-            return NextResponse.json(
-                {
-                    error: "Unauthorized",
-                },
-                { status: 400 }
-            );
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
         }
 
-        console.log(fileKey, fileName);
-        if (!fileKey || !fileName) {
-            err = true;
-            return NextResponse.json(
-                { error: "Missing fileKey or fileName", success: false },
-                { status: 400 }
-            );
+        const body = await request.json().catch(() => null);
+        const { fileKey, fileName } = body ?? {};
+        if (typeof fileKey !== "string" || typeof fileName !== "string" || !fileName.trim()) {
+            return NextResponse.json({ error: "Missing fileKey or fileName" }, { status: 400 });
         }
 
-        const hasActiveSub = await isSubscriptionActive()
-        if(!hasActiveSub){
-            const limitReached = await hasReachedFreePlanLimit()
-            if(limitReached){
-                return NextResponse.json({
-                    error: "User has reached free plan limit"
-                },{status: 402})
-            }
+        if (!isUserUploadKey(fileKey, userId)) {
+            return NextResponse.json({ error: "Upload not found" }, { status: 404 });
         }
 
-        await loadS3IntoPinecone(fileKey);
+        const [existing] = await db.select({ chatId: chats.id }).from(chats)
+            .where(and(eq(chats.userId, userId), eq(chats.fileKey, fileKey))).limit(1);
+        if (existing) {
+            return NextResponse.json({ ...existing, success: true });
+        }
 
-        const chatId = await db
-            .insert(chats)
-            .values({
-                fileKey: fileKey,
-                pdfName: fileName,
-                pdfUrl: getS3Url(fileKey),
-                userId: userId,
-            })
-            .returning({
-                insertedId: chats.id,
-            });
+        const quota = await reservePdfUpload(userId, fileKey);
+        if (!quota.allowed) {
+            return NextResponse.json(freeLimitResponse, { status: 402 });
+        }
 
-        return NextResponse.json(
-            {
-                message: "Chat created succesfully",
-                chatId: chatId[0].insertedId,
-                success: true,
-            },
-            { status: 200 }
-        );
+        let pdfUrl: string;
+        try {
+            pdfUrl = getS3Url(fileKey);
+            await loadS3IntoPinecone(fileKey);
+        } catch (error) {
+            if (quota.day) await releasePdfUpload(userId, quota.day, fileKey);
+            throw error;
+        }
+
+        const [chat] = await db.insert(chats).values({
+            fileKey,
+            pdfName: fileName,
+            pdfUrl,
+            userId,
+        }).returning({ chatId: chats.id });
+
+        return NextResponse.json({ chatId: chat.chatId, success: true });
     } catch (error) {
-        console.error("Error in POST /api/create-app:", error);
-        return NextResponse.json(
-            { error: "Internal Server Error" },
-            { status: 500 }
-        );
-    } finally {
-        if (err) {
-            await deleteFromS3(fileKey);
-        }
+        console.error("Failed to create chat:", error);
+        return NextResponse.json({ error: "Could not create the chat." }, { status: 500 });
     }
 }

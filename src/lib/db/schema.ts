@@ -7,6 +7,8 @@ import {
     pgTable,
     pgEnum,
     boolean,
+    date,
+    primaryKey,
 } from "drizzle-orm/pg-core";
 
 export const chats = pgTable("chats", {
@@ -36,7 +38,7 @@ export const subscriptionStatusEnum = pgEnum('subscription_status_enum',['create
 export const userSubscriptions = pgTable("user_subscriptions", {
     id: serial("id").primaryKey(), 
     userId: varchar("user_id", { length: 256 }).notNull().unique(), 
-    razorpayCustomerId: text("razorpay_customer_id").notNull().unique(),
+    razorpayCustomerId: text("razorpay_customer_id").unique(),
     razorpaySubscriptionId: text("razorpay_subscription_id").unique(),
     razorpayPlanId: text("razorpay_plan_id").notNull(),
     subscriptionStatus: subscriptionStatusEnum('subscription_status').default('created'), 
@@ -44,6 +46,13 @@ export const userSubscriptions = pgTable("user_subscriptions", {
     currentEnd: timestamp("current_end"),
     chargeAt: timestamp('charge_at'),
     paymentsLocked: boolean('payments_locked').default(false),
+    paidCount: integer("paid_count"),
+    paidThrough: timestamp("paid_through"),
+    checkoutVerifiedAt: timestamp("checkout_verified_at"),
+    checkoutClaim: text("checkout_claim"),
+    checkoutClaimedAt: timestamp("checkout_claimed_at"),
+    cancelAtCycleEnd: boolean("cancel_at_cycle_end").notNull().default(false),
+    billingVersion: integer("billing_version").notNull().default(0),
     createdAt: timestamp("created_at").defaultNow(),
     updatedAt: timestamp("updated_at")
         .defaultNow()
@@ -51,3 +60,9 @@ export const userSubscriptions = pgTable("user_subscriptions", {
 });
 
 export type DrizzleUserSubscription = typeof userSubscriptions.$inferSelect;
+
+export const pdfDailyUsage = pgTable("pdf_daily_usage", {
+    userId: varchar("user_id", { length: 256 }).notNull(),
+    day: date("day").notNull(),
+    fileKey: text("file_key").notNull(),
+}, (table) => [primaryKey({ columns: [table.userId, table.day] })]);

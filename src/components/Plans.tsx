@@ -11,7 +11,6 @@ import { Button } from './ui/button'
 import { auth, } from '@clerk/nextjs/server'
 import Link from 'next/link'
 import { cn } from '@/lib/utils'
-import { redirect } from 'next/navigation'
 
 async function Plans() {
     const { userId } = await auth()
@@ -29,7 +28,7 @@ async function Plans() {
                     </CardHeader>
                     <CardContent>
                         <ul>
-                            <li>3 chats per day</li>
+                            <li>1 PDF per day</li>
                             <li>Lifetime</li>
                         </ul>
                     </CardContent>
@@ -42,16 +41,15 @@ async function Plans() {
                 </Card>
                 <Card className=''>
                     <CardHeader>
-                        <CardTitle>100₹ / month</CardTitle>
+                        <CardTitle>Pro</CardTitle>
                     </CardHeader>
                     <CardContent>
                         <ul>
-                            <li>Unlimited Chats</li>
-                            <li>Get access to new features</li>
+                            <li>Unlimited PDF uploads</li>
                         </ul>
                     </CardContent>
                     <CardFooter>
-                        <Link href={isAuth ? '/subscribe' : '/sign-up?redirect=/subscribe'}>
+                        <Link href={isAuth ? '/subscription' : '/sign-up?redirect_url=%2Fsubscription'}>
                             <Button className='mx-auto'>
                                 Subscribe Now
                             </Button>

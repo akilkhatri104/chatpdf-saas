@@ -75,11 +75,12 @@ NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL=
 # NeonDB
 DATABASE_URL=
 
-# AWS S3
-NEXT_PUBLIC_AWS_ACCESS_KEY_ID=
-NEXT_PUBLIC_AWS_SECRET_ACCESS_KEY=
-NEXT_PUBLIC_AWS_BUCKET_NAME=
-NEXT_PUBLIC_AWS_REGION=
+# AWS S3 (server only)
+AWS_BUCKET_NAME=
+AWS_REGION=
+# Optional when the server uses an IAM role or an AWS profile
+AWS_ACCESS_KEY_ID=
+AWS_SECRET_ACCESS_KEY=
 
 # PineconeDB
 PINECONE_ENVIRONMENT=
@@ -101,6 +102,32 @@ GRACE_PERIOD_DAYS=
 # Base URL
 NEXT_PUBLIC_BASE_URL=
 ```
+
+### S3 uploads
+
+The browser obtains a five-minute S3 POST policy for a single PDF from the app. Set
+`AWS_BUCKET_NAME` and `AWS_REGION` on the server. Prefer a least-privilege IAM
+role with `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject` for the
+`uploads/*` prefix. When using environment credentials, provide
+`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` on the server. Omit both when
+using an IAM role or profile.
+
+In the S3 bucket's CORS configuration, allow `POST` from your exact app origin.
+For example, append this rule and replace the example origin with your own.
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://chat.example.com", "http://localhost:3000"],
+    "AllowedMethods": ["POST"],
+    "AllowedHeaders": ["Content-Type"]
+  }
+]
+```
+
+Revoke any AWS access key previously used by the browser uploader. Replace
+the old public AWS variables in your local and deployment configuration, then
+rebuild and redeploy.
 
 ## Running in production
 

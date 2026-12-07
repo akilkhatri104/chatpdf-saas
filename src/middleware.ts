@@ -1,6 +1,8 @@
 import { clerkMiddleware,createRouteMatcher } from '@clerk/nextjs/server';
 
-const isPublicRoute = createRouteMatcher(['/','/sign-in','/sign-up','/api/webhook/razorpay'])
+const isPublicRoute = createRouteMatcher([
+    "/", "/sign-in(.*)", "/sign-up(.*)", "/subscription", "/api/webhook/razorpay",
+]);
 
 export default clerkMiddleware(async (auth,req) => {
     if(!isPublicRoute(req)){

@@ -1,95 +1,34 @@
-'use client'
-import { getSubscriptionById, getSubscriptionForLoggedInUser, getSubscriptionIDForLoggedInUser, isSubscriptionActive, userHasActiveSubscription } from '@/lib/razorpay'
-import { SubscribeButton } from '@/components/SubscribeButton'
-import React, { useEffect, useState } from 'react'
-import { DrizzleUserSubscription, } from '@/lib/db/schema'
-import { useRouter } from 'next/navigation'
-import { Loader2 } from 'lucide-react'
-import { cn } from '@/lib/utils'
-import SubscriptionCancelButton from '@/components/SubscriptionCancelButton'
-import { useQuery } from '@tanstack/react-query'
+﻿import Link from "next/link";
+import { auth } from "@clerk/nextjs/server";
+import { redirect } from "next/navigation";
+import { Button } from "@/components/ui/button";
+import { SubscriptionCheckout } from "@/components/SubscriptionCheckout";
+import { getBillingStatus } from "@/lib/razorpay";
 
-function SubscriptionPage() {
-    const { isPending,data: subscription } = useQuery({
-        queryKey: ['subscription'],
-        queryFn: getSubscriptionForLoggedInUser,
-    })
-    const { data: isActive } = useQuery({
-        queryKey: ['isSubscriptionActive'],
-        queryFn: isSubscriptionActive
-    })
-    const router = useRouter()
-    useEffect(() => {
-        if (!isPending && !subscription)
-            router.push('/')
-    }, [isPending, subscription, router])
-
+export default async function SubscriptionPage() {
+    const { userId } = await auth();
+    if (!userId) redirect("/sign-up?redirect_url=%2Fsubscription");
+    const status = await getBillingStatus(userId);
 
     return (
-        <div className='w-screen min-h-screen bg-gradient-to-r from-gray-700 via-gray-900 to-black text-white flex justify-center items-center'>
-            <div className='bg-accent-foreground text-secondary rounded-2xl flex flex-col items-center justify-center md:w-1/3 p-5'>
-                {isPending ? (<div className='flex flex-row'>Loading Subscription <Loader2 className='animate-spin ml-2' /></div>) : (
+        <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-6 px-5 py-12">
+            <Button asChild variant="ghost" className="self-start">
+                <Link href="/" prefetch={false}>Back to uploads</Link>
+            </Button>
+            <section className="rounded-xl border bg-card p-6 text-card-foreground sm:p-8">
+                <h1 className="text-2xl font-semibold">Plans &amp; billing</h1>
+                <dl className="my-6 grid gap-4 rounded-lg bg-muted p-4 sm:grid-cols-2">
                     <div>
-                        {(subscription !== null) ? (
-                            <div className=''>
-                                <div className='flex flex-row justify-between gap-5'>
-                                    <div className='font-semibold'>
-                                        Pro Subscription
-                                    </div>
-                                    <div className={cn('font-semibold mx-auto rounded-2xl px-3', {
-                                        'bg-green-400': subscription?.subscriptionStatus == 'active',
-                                        'bg-red-500': subscription?.subscriptionStatus == 'cancelled',
-                                        'bg-red-400': subscription?.subscriptionStatus == 'expired',
-                                        'bg-red-300': subscription?.subscriptionStatus == 'halted',
-                                        'bg-green-300': subscription?.subscriptionStatus === 'created',
-                                        'bg-green-200': subscription?.subscriptionStatus === 'completed'
-                                    })}>
-                                        {subscription?.subscriptionStatus}
-                                    </div>
-                                </div>
-                                <div className='mb-2'>
-                                    {subscription?.currentStart && (
-                                        <>Current Start: {subscription?.currentStart?.toLocaleDateString()}
-                                            <br />
-                                        </>
-                                    )}
-                                    {subscription?.currentEnd && (
-                                        <>
-                                            Current End {subscription?.currentEnd?.toLocaleDateString()
-                                            }
-                                            <br />
-                                        </>
-                                    )}
-                                    {subscription?.chargeAt && (
-                                        <>
-                                            Charge Date: {subscription?.chargeAt?.toLocaleDateString()}
-                                            <br />
-                                        </>
-                                    )}
-                                </div>
-                                {
-                                    !subscription || subscription?.paymentsLocked ? 
-                                    <h1 className='text-destructive'>We are processing your subscription</h1> : 
-                                    <div className='mx-auto'>
-                                        {
-                                            subscription.subscriptionStatus === 'active' &&
-                                            <SubscriptionCancelButton subscriptionId={subscription?.razorpaySubscriptionId as string} />
-                                        }
-                                        {
-                                            typeof isActive === 'boolean' && !isActive && <SubscribeButton variant={'secondary'} />
-                                        }
-
-                                    </div>
-                                }
-                            </div>
-                        ) : (
-                            <SubscribeButton />
-                        )}
+                        <dt className="font-semibold">Free</dt>
+                        <dd className="text-sm text-muted-foreground">One PDF per day. Resets at midnight UTC.</dd>
                     </div>
-                )}
-            </div>
-        </div>
-    )
+                    <div>
+                        <dt className="font-semibold">Pro</dt>
+                        <dd className="text-sm text-muted-foreground">Unlimited PDF uploads. Razorpay shows your recurring price at checkout.</dd>
+                    </div>
+                </dl>
+                <SubscriptionCheckout initialStatus={status} />
+            </section>
+        </main>
+    );
 }
-
-export default SubscriptionPage

@@ -4,7 +4,6 @@ import "./globals.css";
 import { ClerkProvider } from "@clerk/nextjs";
 import Provider from "@/components/Provider";
 import {Toaster} from 'react-hot-toast'
-import Script from "next/script";
 
 const geistSans = Geist({
     variable: "--font-geist-sans",
@@ -35,7 +34,6 @@ export default function RootLayout({
                         {children}
                         <Toaster />
                     </body>
-                    <Script src="https://checkout.razorpay.com/v1/checkout.js" />
                 </html>
             </Provider>
         </ClerkProvider>

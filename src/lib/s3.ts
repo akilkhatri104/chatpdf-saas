@@ -1,41 +1,28 @@
-import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
+import { PDF_CONTENT_TYPE } from "./pdf-upload";
 
-export const uploadToS3 = async (file: File) => {
-    try {
-        const s3 = new S3Client({
-            credentials: {
-                accessKeyId: process.env.NEXT_PUBLIC_AWS_ACCESS_KEY_ID!,
-                secretAccessKey: process.env.NEXT_PUBLIC_AWS_SECRET_ACCESS_KEY!,
-            },
-            region: process.env.NEXT_PUBLIC_AWS_REGION!,requestChecksumCalculation: "WHEN_REQUIRED"
-        });
-    
-        const fileKey = `uploads/${Date.now().toString()}-${file.name.replace(' ','-')}`
-    
-        const command = new PutObjectCommand({
-            Bucket: process.env.NEXT_PUBLIC_AWS_BUCKET_NAME,
-            Key: fileKey,
-            Body: file,
-        });
-    
-        const res = await s3.send(command)
-        console.log("S3 upload response: ",res);
-        return {
-            fileKey: fileKey,
-            fileName: file.name,
-            status: res.$metadata.httpStatusCode,
-            success: res.$metadata.httpStatusCode !== undefined && res.$metadata.httpStatusCode < 400
-        }
-    } catch (error) {
-        console.error("Error :: uploadToS3:: ",error);
-        throw new Error("(uploadToS3) Error while uploading to S3", { cause: error })
-        
+export async function uploadToS3(file: File): Promise<{ fileKey: string; fileName: string }> {
+    const policyResponse = await fetch("/api/uploads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ size: file.size }),
+    });
+    const policy = await policyResponse.json();
+
+    if (!policyResponse.ok) {
+        throw new Error(policy.error || "Could not authorize the PDF upload.");
     }
-    
-};
 
+    const form = new FormData();
+    for (const [name, value] of Object.entries<string>(policy.fields)) {
+        form.append(name, value);
+    }
+    // S3 expects the file to be the final field.
+    form.append("file", file.slice(0, file.size, PDF_CONTENT_TYPE), file.name);
 
-export function getS3Url(fileKey: string) {
-    const url = `https://s3.${process.env.NEXT_PUBLIC_AWS_REGION}.amazonaws.com/${process.env.NEXT_PUBLIC_AWS_BUCKET_NAME}/${fileKey}`;
-    return url;
+    const uploadResponse = await fetch(policy.url, { method: "POST", body: form });
+    if (!uploadResponse.ok) {
+        throw new Error("Could not upload the PDF to S3.");
+    }
+
+    return { fileKey: policy.fileKey, fileName: file.name };
 }

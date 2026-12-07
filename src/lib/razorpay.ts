@@ -1,361 +1,216 @@
-"use server";
-import { db } from "@/lib/db";
-import { chats, userSubscriptions } from "@/lib/db/schema";
-import { handleError } from "@/lib/utils";
-import { currentUser, User } from "@clerk/nextjs/server";
-import { and, desc, eq, sql } from "drizzle-orm";
+﻿import "server-only";
+
+import { randomUUID } from "node:crypto";
+import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import Razorpay from "razorpay";
-import { Customers } from "razorpay/dist/types/customers";
-import { Subscriptions } from "razorpay/dist/types/subscriptions";
+import type { Subscriptions } from "razorpay/dist/types/subscriptions";
+import { type BillingStatus, billingStatus, isSubscriptionStatus, paidCoverage, providerDate } from "@/lib/billing-state";
+import { db } from "@/lib/db";
+import { type DrizzleUserSubscription, userSubscriptions } from "@/lib/db/schema";
+import { verifyRazorpaySignature } from "@/lib/razorpay-signatures";
 
-const razorpay = new Razorpay({
-    key_id: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID!,
-    key_secret: process.env.RAZORPAY_KEY_SECRET!,
-});
+const checkoutLeaseMs = 2 * 60 * 1000;
+const checkoutExpirySeconds = 60 * 60;
+type StatusResult = { status: BillingStatus } | { error: string };
 
-export async function createSubscription(): Promise<{
-    error?: string;
-    customerId?: string;
-    subscriptionId?: string;
-}> {
-    try {
-        const user: User | null = await currentUser();
+function razorpayConfig() {
+    const keyId = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
+    const keySecret = process.env.RAZORPAY_KEY_SECRET;
+    if (!keyId || !keySecret) throw new Error("Razorpay is not configured");
+    return { keyId, keySecret, client: new Razorpay({ key_id: keyId, key_secret: keySecret }) };
+}
 
-        if (!user) {
-            throw new Error("Unauthorized");
+export async function getSubscription(userId: string) {
+    const [subscription] = await db.select().from(userSubscriptions)
+        .where(eq(userSubscriptions.userId, userId)).limit(1);
+    return subscription ?? null;
+}
+
+// Each caller reads the current provider state. A revision check prevents an older
+// concurrent fetch from overwriting a newer reconciliation or checkout attempt.
+async function reconcileSubscription(subscription: DrizzleUserSubscription) {
+    const subscriptionId = subscription.razorpaySubscriptionId;
+    if (!subscriptionId) return subscription;
+
+    const { client } = razorpayConfig();
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const remote: Subscriptions.RazorpaySubscription = await client.subscriptions.fetch(subscriptionId);
+        if (remote.id !== subscriptionId || remote.plan_id !== subscription.razorpayPlanId ||
+            !isSubscriptionStatus(remote.status) ||
+            !Number.isSafeInteger(remote.paid_count) || remote.paid_count < 0) {
+            throw new Error("Unexpected Razorpay subscription state");
         }
 
-        const [existingSubscription] = await db
-            .select()
-            .from(userSubscriptions)
-            .where(eq(userSubscriptions.userId, user.id))
-            .limit(1);
+        const currentEnd = providerDate(remote.current_end);
+        const coverage = paidCoverage({
+            paidCount: subscription.paidCount,
+            paidThrough: subscription.paidThrough,
+        }, { status: remote.status, paidCount: remote.paid_count, currentEnd });
+        const [updated] = await db.update(userSubscriptions).set({
+            ...coverage,
+            subscriptionStatus: remote.status,
+            currentStart: providerDate(remote.current_start),
+            currentEnd,
+            chargeAt: providerDate(remote.charge_at),
+            billingVersion: sql`${userSubscriptions.billingVersion} + 1`,
+        }).where(and(
+            eq(userSubscriptions.id, subscription.id),
+            eq(userSubscriptions.razorpaySubscriptionId, subscriptionId),
+            eq(userSubscriptions.billingVersion, subscription.billingVersion),
+        )).returning();
 
-        if (existingSubscription) {
-            if (
-                existingSubscription.subscriptionStatus === "created" &&
-                typeof existingSubscription.razorpayCustomerId ===
-                    "string" &&
-                typeof existingSubscription.razorpaySubscriptionId ===
-                    "string"
-            ) {
-                return {
-                    subscriptionId:
-                        existingSubscription.razorpaySubscriptionId,
-                    customerId: existingSubscription.razorpayCustomerId,
-                };
-            } else if (existingSubscription.subscriptionStatus === 'active' && await isSubscriptionActive()) {
-                throw new Error("User already has a subscription");
-            } else {
-                await db.delete(userSubscriptions).where(eq(userSubscriptions.id,existingSubscription.id))
-            }
+        if (updated) return updated;
+        const latest = await getSubscription(subscription.userId);
+        if (!latest || latest.razorpaySubscriptionId !== subscriptionId) return latest;
+        subscription = latest;
+    }
+    throw new Error("Concurrent subscription update");
+}
+
+export async function getBillingStatus(userId: string, refresh = false) {
+    const subscription = await getSubscription(userId);
+    return billingStatus(subscription && refresh ? await reconcileSubscription(subscription) : subscription);
+}
+
+export async function hasProAccess(userId: string) {
+    const subscription = await getSubscription(userId);
+    if (!subscription?.razorpaySubscriptionId) return false;
+    const local = billingStatus(subscription);
+    if (local.hasPro) return true;
+
+    // Recover existing or renewing paid members even if their webhook is delayed.
+    if (subscription.subscriptionStatus === "active" ||
+        subscription.subscriptionStatus === "authenticated" ||
+        subscription.checkoutVerifiedAt && subscription.subscriptionStatus === "created") {
+        try {
+            return billingStatus(await reconcileSubscription(subscription)).hasPro;
+        } catch (error) {
+            console.error("Could not reconcile subscription for upload", error);
         }
+    }
+    return false;
+}
 
-        const customerOptions: Customers.RazorpayCustomerCreateRequestBody = {
-            name: user?.firstName + " " + user?.lastName,
-            notes: {
-                userId: user.id,
-            },
-        };
+export async function startCheckout(userId: string): Promise<StatusResult | { keyId: string; subscriptionId: string }> {
+    const { keyId, client } = razorpayConfig();
+    const planId = process.env.RAZORPAY_PRO_PLAN_ID;
+    if (!planId) throw new Error("Razorpay plan is not configured");
 
-        const customer = await (razorpay.customers.create(
-            customerOptions
-        ) as Promise<Customers.RazorpayCustomer>);
+    let subscription = await getSubscription(userId);
+    if (subscription?.razorpaySubscriptionId) {
+        subscription = await reconcileSubscription(subscription);
+    }
+    const status = billingStatus(subscription);
+    if (!status.canCheckout) return { status };
+    if (status.state === "awaiting_payment" && subscription?.razorpaySubscriptionId) {
+        return { keyId, subscriptionId: subscription.razorpaySubscriptionId };
+    }
 
-        const planId = process.env.RAZORPAY_PRO_PLAN_ID!;
-        if (!planId) {
-            throw new Error("Razorpay planId not configured");
-        }
-
-        const subscriptionOptions: Subscriptions.RazorpaySubscriptionCreateRequestBody =
-            {
-                plan_id: planId,
-                total_count: 12,
-                quantity: 1,
-                customer_notify: 1,
-                notes: {
-                    customerId: customer.id,
-                },
-            };
-        const subscription = await (razorpay.subscriptions.create(
-            subscriptionOptions
-        ) as Promise<Subscriptions.RazorpaySubscription>);
-
-        await db.insert(userSubscriptions).values({
-            razorpayCustomerId: customer.id,
+    const checkoutClaim = randomUUID();
+    const now = new Date();
+    // Reserve a single attempt before contacting Razorpay. An unpublished attempt
+    // expires at Razorpay and the local claim can be recovered after its lease.
+    const [claim] = subscription
+        ? await db.update(userSubscriptions).set({ checkoutClaim, checkoutClaimedAt: now })
+            .where(and(
+                eq(userSubscriptions.id, subscription.id),
+                eq(userSubscriptions.billingVersion, subscription.billingVersion),
+                or(isNull(userSubscriptions.checkoutClaimedAt),
+                    lt(userSubscriptions.checkoutClaimedAt, new Date(now.getTime() - checkoutLeaseMs))),
+            )).returning({ id: userSubscriptions.id })
+        : await db.insert(userSubscriptions).values({
+            userId,
             razorpayPlanId: planId,
-            razorpaySubscriptionId: subscription.id,
-            userId: user.id,
+            checkoutClaim,
+            checkoutClaimedAt: now,
+        }).onConflictDoNothing({ target: userSubscriptions.userId }).returning({ id: userSubscriptions.id });
+
+    if (!claim) return { error: "Checkout is being prepared. Try again in a moment." };
+
+    try {
+        const remote = await client.subscriptions.create({
+            plan_id: planId,
+            total_count: 12,
+            quantity: 1,
+            expire_by: Math.floor(now.getTime() / 1000) + checkoutExpirySeconds,
+            customer_notify: 1,
         });
-
-        return {
-            subscriptionId: subscription.id,
-            customerId: customer.id,
-        };
+        const [saved] = await db.update(userSubscriptions).set({
+            razorpaySubscriptionId: remote.id,
+            razorpayPlanId: planId,
+            subscriptionStatus: "created",
+            currentStart: null,
+            currentEnd: null,
+            chargeAt: null,
+            paidCount: null,
+            paidThrough: null,
+            checkoutVerifiedAt: null,
+            checkoutClaim: null,
+            checkoutClaimedAt: null,
+            cancelAtCycleEnd: false,
+            billingVersion: sql`${userSubscriptions.billingVersion} + 1`,
+        }).where(and(eq(userSubscriptions.id, claim.id), eq(userSubscriptions.checkoutClaim, checkoutClaim)))
+            .returning({ id: userSubscriptions.id });
+        if (!saved) throw new Error("Checkout claim expired");
+        return { keyId, subscriptionId: remote.id };
     } catch (error) {
-        console.error("RAZORPAY_CREATE_SUBSCRIPTION_ERROR :", error);
-        return {
-            error: error instanceof Error ? error.message : "An Error Occured",
-        };
+        await db.update(userSubscriptions).set({ checkoutClaim: null, checkoutClaimedAt: null })
+            .where(and(eq(userSubscriptions.id, claim.id), eq(userSubscriptions.checkoutClaim, checkoutClaim)));
+        throw error;
     }
 }
 
-export async function syncRazorpayDataToDB(subscriptionId: string,paymentsLocked: boolean = true) {
+export async function verifyCheckout(userId: string, response: {
+    razorpay_subscription_id: string;
+    razorpay_payment_id: string;
+    razorpay_signature: string;
+}): Promise<StatusResult> {
+    const subscription = await getSubscription(userId);
+    const subscriptionId = subscription?.razorpaySubscriptionId;
+    if (!subscriptionId || subscriptionId !== response.razorpay_subscription_id) {
+        return { error: "This checkout does not match your subscription." };
+    }
+    const { keySecret } = razorpayConfig();
+    if (!/^pay_[a-zA-Z0-9]+$/.test(response.razorpay_payment_id) ||
+        !verifyRazorpaySignature(`${response.razorpay_payment_id}|${subscriptionId}`, response.razorpay_signature, keySecret)) {
+        return { error: "Razorpay could not verify this payment. Check your subscription before trying again." };
+    }
+
+    const [verified] = await db.update(userSubscriptions)
+        .set({ checkoutVerifiedAt: sql`coalesce(${userSubscriptions.checkoutVerifiedAt}, now())` })
+        .where(and(eq(userSubscriptions.id, subscription.id), eq(userSubscriptions.razorpaySubscriptionId, subscriptionId)))
+        .returning();
+    if (!verified) return { error: "This checkout does not match your subscription." };
+
     try {
-        const subExistsOnDB = await db
-            .select()
-            .from(userSubscriptions)
-            .where(
-                eq(userSubscriptions.razorpaySubscriptionId, subscriptionId)
-            );
-        if (!subExistsOnDB || subExistsOnDB.length === 0)
-            throw new Error("Subscription not found on our database");
-
-        const subscription = await razorpay.subscriptions.fetch(subscriptionId);
-        if (!subscription) {
-            throw new Error("Error fetching subscription from Razorpay");
-        }
-
-        db.update(userSubscriptions).set({
-            subscriptionStatus: subscription.status,
-            currentStart: new Date(subscription?.current_start as number * 1000),
-            currentEnd: new Date(subscription.current_end as number * 1000),
-            chargeAt: new Date(subscription.start_at as number * 1000),
-            paymentsLocked,
-        });
-
-        return {
-            razorpaySubscriptionId: subscription.id,
-            subscriptionStatus: subscription.status,
-            currentStart: subscription.current_end,
-            currentEnd: subscription.current_end,
-            error: null
-        };
+        // A signed response can represent mandate authorization. Only Razorpay's
+        // paid billing cycle unlocks Pro.
+        return { status: billingStatus(await reconcileSubscription(verified)) };
     } catch (error) {
-        console.error(`RAZORPAY_CREATE_SUBSCRIPTION_ERROR : ${error}`);
-        return handleError(error);
+        console.error("Checkout awaits Razorpay reconciliation", error);
+        return { status: billingStatus(verified) };
     }
 }
 
-
-export async function getSubscriptionIDForLoggedInUser() {
-    try {
-        const user = await currentUser();
-        if (!user) {
-            throw new Error("User not logged in");
-        }
-        const userId = user.id;
-
-        
-        
-
-        const res = await db
-            .select()
-            .from(userSubscriptions)
-            .where(eq(userSubscriptions.userId, userId))
-            .limit(1);
-
-        if (!res || res.length === 0)
-            throw new Error("No subscription found with the give user id");
-        return {
-            subscriptionId: res[0].razorpaySubscriptionId as string,
-        };
-    } catch (error) {
-        return {
-            error: error instanceof Error ? error.message : "An Error Occured",
-        };
-    }
-}
-export async function getSubscriptionForLoggedInUser() {
-    try {
-        const user = await currentUser();
-        if (!user) {
-            throw new Error("User not logged in");
-        }
-        const userId = user.id;
-        const result = await db.execute(sql`SELECT EXISTS(SELECT 1 FROM ${userSubscriptions} WHERE ${userSubscriptions.userId} = ${userId})`)
-        if(result.rows.length === 0 || result.rows[0].exists === false){
-            throw new Error("Subscription does not exist")
-        }
-
-        const [subscription] = await db
-            .select()
-            .from(userSubscriptions)
-            .where(eq(userSubscriptions.userId, userId))
-            .limit(1);
-
-        if(!subscription || subscription === undefined)
-            throw new Error("Subscription not found")
-        return subscription
-    } catch (error) {
-        throw error
-    }
+export async function syncSubscriptionWebhook(subscriptionId: string) {
+    const [subscription] = await db.select().from(userSubscriptions)
+        .where(eq(userSubscriptions.razorpaySubscriptionId, subscriptionId)).limit(1);
+    if (subscription) await reconcileSubscription(subscription);
 }
 
-export async function getSubscriptionById(subscriptionId : string){
-    try {
-        const subscription = await db.select().from(userSubscriptions).where(eq(userSubscriptions.razorpaySubscriptionId, subscriptionId))
-        if(!subscription || subscription.length === 0)
-            throw new Error("Subscription not found in the database")
-        return subscription[0]
-    } catch (error) {
-        console.error(error)
-        return null
+export async function cancelSubscription(userId: string): Promise<StatusResult> {
+    const saved = await getSubscription(userId);
+    const subscription = saved && await reconcileSubscription(saved);
+    const subscriptionId = subscription?.razorpaySubscriptionId;
+    if (!subscriptionId || !billingStatus(subscription).canCancel) {
+        return { error: "There is no subscription to cancel." };
     }
-}
 
-export async function userHasActiveSubscription() {
-    try {
-        const user = await currentUser();
-        if (!user) return false;
-
-        const sub = await db
-            .select()
-            .from(userSubscriptions)
-            .where(
-                and(
-                    eq(userSubscriptions.userId, user.id),
-                    eq(userSubscriptions.subscriptionStatus, "active")
-                )
-            );
-
-        if (sub && sub.length > 0) return true;
-
-        return false;
-    } catch (error) {
-        console.error("userHasActiveSubscription :: ", error);
-        return false;
-    }
-}
-
-export async function isSubscriptionActive(){
-    try {
-        const user = await currentUser()
-        if(!user)
-            return false
-
-        const [subscription] = await db.select({currentEnd: userSubscriptions.currentEnd}).from(userSubscriptions).where(eq(userSubscriptions.userId,user.id)).limit(1)
-        if(!subscription || !subscription.currentEnd)
-            return false
-
-        const gracePeriod = Number.parseInt(process.env.GRACE_PERIOD_DAYS!)
-        const gracePeriodInMs = gracePeriod * 24 * 60 * 60 * 1000
-        
-        const endDate = new Date(subscription.currentEnd)
-        const expiryWithGracePeriod = endDate.getTime() + gracePeriodInMs
-        const now = new Date().getTime()
-
-        return now < expiryWithGracePeriod
-    } catch (error) {
-        console.error(error)
-        return false
-    }
-}
-
-export async function hasReachedFreePlanLimit() {
-    try {
-        const user = await currentUser();
-        if (!user) return true;
-        const hasActiveSub = await isSubscriptionActive();
-
-        if (!hasActiveSub) {
-            const lastChat = await db
-                .select()
-                .from(chats)
-                .where(eq(chats.userId, user.id))
-                .orderBy(desc(chats.createdAt))
-                .limit(1);
-
-            if (lastChat && lastChat.length === 1) {
-                const timediference =
-                    new Date().getTime() - lastChat[0].createdAt.getTime();
-                if (timediference < 24 * 60 * 60 * 1000) return true;
-            }
-        }
-        return false;
-    } catch (error) {
-        console.error("hasReachedFreePlanLimist :: ", error);
-        return true;
-    }
-}
-
-export async function cancelAllSubscriptions() {
-    try {
-        const subscriptions = await razorpay.subscriptions.all();
-
-        subscriptions.items.forEach(async (sub) => {
-            await razorpay.subscriptions.cancel(sub.id);
-        });
-    } catch (error) {
-        console.error(error);
-    }
-}
-
-export async function lockPaymentsOnSubscription(subscriptionId: string) {
-    try {
-        await db
-            .update(userSubscriptions)
-            .set({
-                paymentsLocked: true,
-            })
-            .where(
-                eq(userSubscriptions.razorpaySubscriptionId, subscriptionId)
-            );
-    } catch (error) {
-        console.error(error)
-    }
-}
-export async function unlockPaymentsOnSubscription(subscriptionId: string) {
-    try {
-        await db
-            .update(userSubscriptions)
-            .set({
-                paymentsLocked: false,
-            })
-            .where(
-                eq(userSubscriptions.razorpaySubscriptionId, subscriptionId)
-            );
-    } catch (error) {
-        console.error(error)
-    }
-}
-
-export async function isPaymentLocked(subscriptionId: string){
-    try {
-        const sub = await db.select().from(userSubscriptions).where(eq(userSubscriptions.razorpaySubscriptionId,subscriptionId)).limit(1)
-        if(!sub || sub.length === 0)
-            return true
-        
-        return !!sub[0].paymentsLocked
-    } catch (error) {
-        console.error(error)
-        return true
-    }
-}
-
-export async function cancelSubscriptionById(subscriptionId: string){
-    try {
-        const data: Subscriptions.RazorpaySubscription = await razorpay.subscriptions.cancel(subscriptionId)
-
-        if(!data.id){
-            throw new Error("Some error occured while canceling subscription")
-        }
-        
-        await db.update(userSubscriptions).set({
-            subscriptionStatus: data.status,
-            currentStart: new Date(data?.current_start as number * 1000),
-            currentEnd: new Date(data.current_end as number * 1000),
-            chargeAt: new Date(data.charge_at as number * 1000),
-            paymentsLocked: true
-        });
-        
-        
-        return {
-            error: null
-        }
-    } catch (error) {
-        return {
-            error: error instanceof Error ? error.message : "An Error Occured"
-        }
-    }
+    const { client } = razorpayConfig();
+    const schedule = subscription.subscriptionStatus === "active" &&
+        !!subscription.currentEnd && subscription.currentEnd > new Date();
+    const remote = await client.subscriptions.cancel(subscriptionId, schedule);
+    await db.update(userSubscriptions).set({ cancelAtCycleEnd: schedule && remote.status !== "cancelled" })
+        .where(and(eq(userSubscriptions.id, subscription.id), eq(userSubscriptions.razorpaySubscriptionId, subscriptionId)));
+    return { status: billingStatus(await reconcileSubscription(subscription)) };
 }

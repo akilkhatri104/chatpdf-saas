@@ -2,6 +2,13 @@ import { getPineconeClient } from "./pinecone";
 import { convertToASCII } from "./utils";
 import { getEmbeddings } from "./embeddings";
 
+const MAX_EXCERPT_CHARACTERS = 3000;
+
+type PdfExcerpt = {
+    text: string;
+    pageNumber?: number;
+};
+
 export async function getMatchesFromEmbeddings(
     embeddings: number[],
     fileKey: string
@@ -26,32 +33,35 @@ export async function getMatchesFromEmbeddings(
     }
 }
 
-export async function getContext(query: string, fileKey: string) {
+export async function getContext(query: string, fileKey: string): Promise<PdfExcerpt[]> {
     try {
         const queryEmbeddings = await getEmbeddings(query);
-        console.log("Query Embeddings: ", queryEmbeddings);
-        
         const matches = await getMatchesFromEmbeddings(queryEmbeddings || [], fileKey);
-        console.log("Matches found: ", matches.length);
-    
-        console.log("Matches: ", matches);
-        
-        
-    
-        const qualifyingMatchs = matches.filter(match => match.score && match.score > 0.5)
-        console.log("Qualifying Matches: ", qualifyingMatchs.length);
-        console.log("Qualifying Matches: ", qualifyingMatchs);
-        
-        
-    
-        type Metadata = {
-            text: string
-            pageNumber: number
+        const excerpts: PdfExcerpt[] = [];
+        const seen = new Set<string>();
+        let remainingCharacters = MAX_EXCERPT_CHARACTERS;
+
+        for (const { score, metadata } of matches) {
+            if (!(score && score > 0.5) || typeof metadata?.text !== "string") continue;
+
+            const text = metadata.text.trim();
+            if (!text) continue;
+
+            const page = metadata.pageNumber;
+            const pageNumber = typeof page === "number" && Number.isInteger(page) && page > 0 ? page : undefined;
+            const key = JSON.stringify({ pageNumber, text });
+            if (seen.has(key)) continue;
+            seen.add(key);
+
+            const excerpt = text.slice(0, remainingCharacters);
+            excerpts.push({ pageNumber, text: excerpt });
+            remainingCharacters -= excerpt.length;
+            if (remainingCharacters === 0) break;
         }
-    
-        const docs = qualifyingMatchs.map(match => (match.metadata as Metadata).text)
-        return docs.join('\n').substring(0,3000)
+
+        return excerpts;
     } catch (error) {
-        console.error("getContext :: ",error)
+        console.error("Error getting PDF excerpts:", error);
+        return [];
     }
 }

@@ -3,11 +3,9 @@ import { downloadFromS3 } from "./s3-server";
 import { extractPDFPages } from "./pdf";
 import { Document } from "@langchain/core/documents";
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
-import { readFile } from "node:fs/promises";
 import { getEmbeddings } from "./embeddings";
 import md5 from "md5";
 import { convertToASCII } from "./utils";
-import { unlinkSync } from "fs";
 
 let pinecone: Pinecone | null = null;
 
@@ -34,11 +32,7 @@ type PDFPage = {
 
 export const loadS3IntoPinecone = async (fileKey: string) => {
     // download PDF from S3 and load it
-    const fileName = await downloadFromS3(fileKey);
-    if (!fileName || typeof fileName !== "string") {
-        throw new Error("Failed to download file from S3");
-    }
-    const pages = await extractPDFPages(new Uint8Array(await readFile(fileName)));
+    const pages = await extractPDFPages(await downloadFromS3(fileKey));
     console.log("Pages loaded: ", pages);
 
     // split and segment the pages
@@ -63,8 +57,6 @@ export const loadS3IntoPinecone = async (fileKey: string) => {
         .namespace(namespace);
 
     await index.upsert(vectors);
-
-    unlinkSync(fileName); // clean up the downloaded file
 
     return documents[0];
 };

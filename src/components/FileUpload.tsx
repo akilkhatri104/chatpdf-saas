@@ -1,88 +1,56 @@
 "use client";
 
 import { uploadToS3 } from "@/lib/s3";
+import { MAX_PDF_UPLOAD_BYTES, PDF_CONTENT_TYPE } from "@/lib/pdf-upload";
 import { useMutation } from "@tanstack/react-query";
 import { Inbox, Loader2 } from "lucide-react";
-import React, { useState } from "react";
 import { useDropzone } from "react-dropzone";
 import axios from "axios";
 import { toast } from 'react-hot-toast'
 import { useRouter } from "next/navigation";
-import { hasReachedFreePlanLimit, isSubscriptionActive } from "@/lib/razorpay";
+import Link from "next/link";
+import { useState } from "react";
 
 const FileUpload = () => {
     const router = useRouter()
-    const [uploading, setUploading] = useState(false)
+    const [limitReached, setLimitReached] = useState(false);
     const { mutate, isPending } = useMutation({
-        mutationFn: async ({
-            fileKey,
-            fileName,
-        }: {
-            fileKey: string;
-            fileName: string;
-        }) => {
-            const res = await axios.post("/api/create-chat", {
-                fileKey,
-                fileName,
-            });
-            return res.data;
+        mutationFn: async (file: File) => {
+            const upload = await uploadToS3(file);
+            const { data } = await axios.post<{ chatId: number }>("/api/create-chat", upload);
+            return data;
+        },
+        onSuccess: ({ chatId }) => {
+            toast.success("Chat created!");
+            router.push(`/chat/${chatId}`);
+        },
+        onError: (error) => {
+            if (axios.isAxiosError<{ code?: string }>(error) && error.response?.data?.code === "FREE_PDF_LIMIT") {
+                setLimitReached(true);
+                return;
+            }
+            const message = axios.isAxiosError<{ error?: string }>(error)
+                ? error.response?.data?.error
+                : error.message;
+            toast.error(message || "Could not upload the PDF. Please try again.");
         },
     });
     const { getInputProps, getRootProps } = useDropzone({
         accept: {
-            "application/pdf": [".pdf"],
+            [PDF_CONTENT_TYPE]: [".pdf"],
         },
+        disabled: isPending,
         maxFiles: 1,
-        onDrop: async (accessceptedFiles) => {
-            console.log(accessceptedFiles);
-
-            try {
-                setUploading(true)
-                toast("Uploading PDF and Creating Chat, This may take a while....")
-
-                const isActive = await isSubscriptionActive()
-                if (!isActive) {
-                    const hasReachedLimit = await hasReachedFreePlanLimit()
-
-                    if (hasReachedLimit) {
-                        toast.error("User has reached free plan limit. Please subscribe to Pro Plan at Rs 100.")
-                        return
-                    }
-                }
-
-                const file = accessceptedFiles[0];
-                if (file.size > 10 * 1024 * 1024) {
-                    // 10 MB limit
-                    toast.error("File size exceeds the 10 MB limit.");
-                    return;
-                }
-
-                const data = await uploadToS3(file);
-                if (!data?.fileKey || !data.fileName) {
-                    toast.error("Failed to upload file. Please try again.");
-                    return
-                }
-                console.log("File uploaded to S3:", data);
-                mutate({
-                    fileKey: data.fileKey,
-                    fileName: data.fileName,
-                }, {
-                    onSuccess: ({ chatId }) => {
-                        toast.success('Chat Created!')
-                        router.push(`/chat/${chatId}`)
-                    },
-                    onError: async (error) => {
-                        console.error("Error uploading file:", error)
-                        toast.error("Failed to upload file. Please try again.")
-
-                    }
-                })
-            } catch (error) {
-                console.error("Error uploading file:", error);
-                toast.error(error instanceof Error ? error.message : "Failed to upload file. Please try again.");
-            } finally {
-                setUploading(false)
+        onDropAccepted: ([file]) => {
+            if (!file || file.size === 0 || file.size > MAX_PDF_UPLOAD_BYTES) {
+                toast.error("Select a PDF of 10 MB or less.");
+                return;
             }
+            setLimitReached(false);
+            mutate(file);
+        },
+        onDropRejected: () => {
+            toast.error("Select one PDF file.");
         },
     });
     return (
@@ -92,7 +60,7 @@ const FileUpload = () => {
                 className="flex flex-col items-center justify-center w-full h-64 border-2 border-dashed border-gray-600 rounded-lg cursor-pointer"
             >
                 <input {...getInputProps()} />
-                {uploading || isPending ? (
+                {isPending ? (
                     <>
                         <Loader2 className="h-10 w-10 animate-spin text-white" />
                         <p className="mt-2 text-sm">Uploading the PDF...</p>
@@ -105,6 +73,12 @@ const FileUpload = () => {
                 )}
 
             </div>
+            {limitReached && (
+                <p role="status" className="p-3 text-sm text-white">
+                    You’ve used today’s free PDF. Upload again after midnight UTC or{" "}
+                    <Link href="/subscription" className="font-semibold underline underline-offset-2">upgrade to Pro</Link>.
+                </p>
+            )}
         </div>
     );
 };

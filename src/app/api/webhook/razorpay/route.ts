@@ -1,54 +1,44 @@
-import { db } from "@/lib/db";
-import { userSubscriptions } from "@/lib/db/schema";
-import { eq } from "drizzle-orm";
-import { NextRequest, NextResponse } from "next/server";
-import Razorpay from "razorpay";
-import { Subscriptions } from "razorpay/dist/types/subscriptions";
+﻿import { NextResponse } from "next/server";
+import { z } from "zod";
+import { syncSubscriptionWebhook } from "@/lib/razorpay";
+import { verifyRazorpaySignature } from "@/lib/razorpay-signatures";
 
-const subscriptionEvents = [
-    'subscription.authenticated',
-    'subscription.activated',
-    'subscription.charged',
-    'subscription.completed',
-    'subscription.updated',
-    'subscription.pending',
-    'subscription.halted',
-    'subscription.cancelled',
-    'subscription.paused',
-    'subscription.resumed'
-]
+const subscriptionEvents = new Set([
+    "subscription.authenticated", "subscription.activated", "subscription.charged",
+    "subscription.completed", "subscription.updated", "subscription.pending",
+    "subscription.halted", "subscription.cancelled", "subscription.paused",
+    "subscription.resumed", "subscription.expired",
+]);
 
-export async function POST(req:NextRequest) {
+const eventSchema = z.object({ event: z.string(), payload: z.unknown() });
+const subscriptionPayload = z.object({
+    subscription: z.object({ entity: z.object({ id: z.string().regex(/^sub_[a-zA-Z0-9]+$/) }) }),
+});
+
+export async function POST(request: Request) {
+    const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
+    if (!secret) return NextResponse.json({ error: "Webhook is unavailable." }, { status: 503 });
+
+    const body = await request.text();
+    const signature = request.headers.get("x-razorpay-signature") ?? "";
+    if (!verifyRazorpaySignature(body, signature, secret)) {
+        return NextResponse.json({ error: "Invalid webhook signature." }, { status: 400 });
+    }
+
     try {
-        const body = await req.text()
-        const signature = req.headers.get('x-razorpay-signature')
-        const secret = process.env.RAZORPAY_WEBHOOK_SECRET!
-
-        if(!body || !signature || !secret)
-            return NextResponse.json({},{status:400})
-
-        if(!Razorpay.validateWebhookSignature(body,signature,secret)){
-            return NextResponse.json({},{status: 400})
+        const event = eventSchema.safeParse(JSON.parse(body));
+        if (!event.success) return NextResponse.json({ error: "Invalid webhook body." }, { status: 400 });
+        if (subscriptionEvents.has(event.data.event)) {
+            const payload = subscriptionPayload.safeParse(event.data.payload);
+            if (!payload.success) return NextResponse.json({ error: "Invalid subscription." }, { status: 400 });
+            await syncSubscriptionWebhook(payload.data.subscription.entity.id);
         }
-
-        const event = await JSON.parse(body)
-        if(!event.payload)
-            return NextResponse.json({},{status:400})
-        
-        if(subscriptionEvents.includes(event.event)){
-            const sub: Subscriptions.RazorpaySubscription = event?.payload?.subscription?.entity
-            await db.update(userSubscriptions).set({
-                subscriptionStatus: sub.status,
-                currentStart: new Date(sub?.current_start as number * 1000),
-                currentEnd: new Date(sub.current_end as number * 1000),
-                chargeAt: new Date(sub.start_at as number * 1000),
-                paymentsLocked: false
-            }).where(eq(userSubscriptions.razorpaySubscriptionId,sub.id))
-        }
-        
-        return NextResponse.json({received: true})
+        return NextResponse.json({ received: true });
     } catch (error) {
-        console.error(error)
-        return NextResponse.json({},{status: 500})
+        if (error instanceof SyntaxError) {
+            return NextResponse.json({ error: "Invalid webhook body." }, { status: 400 });
+        }
+        console.error("Could not reconcile Razorpay webhook", error);
+        return NextResponse.json({ error: "Webhook reconciliation failed." }, { status: 503 });
     }
 }

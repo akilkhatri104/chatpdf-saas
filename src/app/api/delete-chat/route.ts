@@ -1,56 +1,44 @@
+import { isChatId, ownedChat } from "@/lib/chat-access";
 import { db } from "@/lib/db";
-import { chats, DrizzleChat, messages } from "@/lib/db/schema";
+import { chats, messages } from "@/lib/db/schema";
 import { deletePineconeNameSpace } from "@/lib/pinecone";
 import { deleteFromS3 } from "@/lib/s3-server";
 import { auth } from "@clerk/nextjs/server";
-import { and, eq } from "drizzle-orm";
-import { NextRequest, NextResponse } from "next/server";
+import { inArray } from "drizzle-orm";
+import { NextResponse } from "next/server";
 
-export async function POST(req: NextRequest) {
+export async function POST(request: Request) {
     try {
-        const {chatId} = await req.json()
-        const {userId} = await auth()
-        if(!userId){
-            return NextResponse.json({error:'Unauthorized'},{status:400})
+        const { userId } = await auth();
+        if (!userId) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
         }
 
-        const chat:DrizzleChat = (await db.select().from(chats).where(and(eq(chats.userId,userId),eq(chats.id,chatId))).limit(1) as DrizzleChat[])[0]
-        console.log(chat)
-        if(!chats){
-            return NextResponse.json({error:'Chat not found'},{status:404})
-        }
-        
-        const msgRes = await db.delete(messages).where(eq(messages.chatId,chatId))
-        console.log("NeonDB Msg Deletion Response: ",msgRes);
-        
-        if(!msgRes){
-            throw new Error('Something went wrong while deleting messages')
-        }
-        const chatRes = await db.delete(chats).where(and(eq(chats.userId,userId),eq(chats.id,chatId)))
-        console.log("NeonDB Chat Deletion Response: ",chatRes);
-        
-        if(!chatRes){
-            throw new Error('Something went wrong while deleting chat')
+        const body = await request.json().catch(() => null);
+        const chatId = body?.chatId;
+        if (!isChatId(chatId)) {
+            return NextResponse.json({ error: "A valid chat ID is required" }, { status: 400 });
         }
 
-        const s3Res = await deleteFromS3(chat.fileKey)
-        console.log("S3 Object Deletion Response: ",s3Res);
-        
-        if(!s3Res.success){
-            throw new Error(s3Res.error)
+        const ownerFilter = ownedChat(chatId, userId);
+        const ownedChatIds = db.select({ id: chats.id }).from(chats).where(ownerFilter);
+        const [, [chat]] = await db.batch([
+            db.delete(messages).where(inArray(messages.chatId, ownedChatIds)),
+            db.delete(chats).where(ownerFilter).returning({ fileKey: chats.fileKey }),
+        ]);
+        if (!chat) {
+            return NextResponse.json({ error: "Chat not found" }, { status: 404 });
         }
 
-        const pineconeRes = await deletePineconeNameSpace(chat.fileKey)
-        console.log("Pinecone Namaspace Deletion Response: ",pineconeRes);
-        
-        if(!pineconeRes.success){
-            throw new Error(pineconeRes.error)
-        }
+        const s3Result = await deleteFromS3(chat.fileKey);
+        if (!s3Result.success) throw new Error(s3Result.error);
 
+        const pineconeResult = await deletePineconeNameSpace(chat.fileKey);
+        if (!pineconeResult.success) throw new Error(pineconeResult.error);
 
-        return NextResponse.json({message:'Chat deleted'},{status:200})
+        return NextResponse.json({ message: "Chat deleted" });
     } catch (error) {
-        console.log(error)
-        return NextResponse.json({error:error instanceof Error ? error.message : 'Something went wrong'},{status:500})
+        console.error("Failed to delete chat:", error);
+        return NextResponse.json({ error: "Could not delete the chat." }, { status: 500 });
     }
 }
