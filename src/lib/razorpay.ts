@@ -1,4 +1,4 @@
-﻿import "server-only";
+import "server-only";
 
 import { randomUUID } from "node:crypto";
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
@@ -79,9 +79,8 @@ export async function hasProAccess(userId: string) {
     if (local.hasPro) return true;
 
     // Recover existing or renewing paid members even if their webhook is delayed.
-    if (subscription.subscriptionStatus === "active" ||
-        subscription.subscriptionStatus === "authenticated" ||
-        subscription.checkoutVerifiedAt && subscription.subscriptionStatus === "created") {
+    if (local.state === "verifying" || local.state === "awaiting_payment" ||
+        local.state === "payment_failed" || local.state === "paused") {
         try {
             return billingStatus(await reconcileSubscription(subscription)).hasPro;
         } catch (error) {

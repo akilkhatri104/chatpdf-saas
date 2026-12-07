@@ -1,4 +1,4 @@
-﻿export const subscriptionStatuses = [
+export const subscriptionStatuses = [
     "created", "authenticated", "active", "pending", "halted",
     "cancelled", "paused", "expired", "completed",
 ] as const;

@@ -51,8 +51,8 @@ This app lets users upload PDF documents, creates vector embeddings, and provide
 
 3. Create a .env.local in the project root and add required variables (example below).
 
-4. If using Drizzle migrations / schema push:
-   npm run db:push
+4. Apply the database migrations:
+   npx drizzle-kit migrate
 
 5. Run development server:
    npm run dev
@@ -97,7 +97,6 @@ NEXT_PUBLIC_RAZORPAY_KEY_ID=
 RAZORPAY_KEY_SECRET=
 RAZORPAY_PRO_PLAN_ID=
 RAZORPAY_WEBHOOK_SECRET=
-GRACE_PERIOD_DAYS=
 
 # Base URL
 NEXT_PUBLIC_BASE_URL=
@@ -147,8 +146,14 @@ KaTeX 0.18.2 or newer. Recheck these overrides when upgrading their parent packa
 Deploy to platforms like Vercel, DigitalOcean App Platform, or your own server. Example live deployment: https://chatpdf-saas-yji4j.ondigitalocean.app/
 
 ## Database & migrations
-This project uses Drizzle ORM. To push schema:
-npm run db:push
+
+On a new database, apply the checked-in migrations with `npx drizzle-kit migrate`. If your existing database was initialized with `npm run db:push`, apply `drizzle/0001_billing_and_pdf_quota.sql` before deploying the billing update.
+
+## Razorpay subscriptions
+
+Configure the Razorpay key ID, key secret, webhook secret, and recurring Pro plan ID. Point Razorpay's subscription webhooks at `/api/webhook/razorpay` and enable authenticated, activated, charged, completed, updated, pending, halted, cancelled, paused, and resumed events. Use credentials, a plan, and a webhook from the same Razorpay mode.
+
+In Razorpay Test Mode, check successful checkout, dismissal, failed payment, delayed activation, and cancellation. A verified paid billing cycle unlocks unlimited PDF uploads. Free accounts get one processed PDF per UTC day. Deleting a chat does not reset the allowance.
 
 ## Usage (typical flow)
 1. Sign in (Clerk).

@@ -1,4 +1,4 @@
-﻿-- Preserve data from the original migration and support databases initialized by schema push.
+-- Preserve data from the original migration and support databases initialized by schema push.
 DO $$
 BEGIN
     IF to_regclass('public.chats') IS NULL AND to_regclass('public.chatpdf_saas_chats') IS NOT NULL THEN

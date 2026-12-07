@@ -1,4 +1,4 @@
-﻿import { NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { z } from "zod";
 import { syncSubscriptionWebhook } from "@/lib/razorpay";
 import { verifyRazorpaySignature } from "@/lib/razorpay-signatures";
@@ -25,9 +25,16 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Invalid webhook signature." }, { status: 400 });
     }
 
+    let json: unknown;
     try {
-        const event = eventSchema.safeParse(JSON.parse(body));
-        if (!event.success) return NextResponse.json({ error: "Invalid webhook body." }, { status: 400 });
+        json = JSON.parse(body);
+    } catch {
+        return NextResponse.json({ error: "Invalid webhook body." }, { status: 400 });
+    }
+    const event = eventSchema.safeParse(json);
+    if (!event.success) return NextResponse.json({ error: "Invalid webhook body." }, { status: 400 });
+
+    try {
         if (subscriptionEvents.has(event.data.event)) {
             const payload = subscriptionPayload.safeParse(event.data.payload);
             if (!payload.success) return NextResponse.json({ error: "Invalid subscription." }, { status: 400 });
@@ -35,9 +42,6 @@ export async function POST(request: Request) {
         }
         return NextResponse.json({ received: true });
     } catch (error) {
-        if (error instanceof SyntaxError) {
-            return NextResponse.json({ error: "Invalid webhook body." }, { status: 400 });
-        }
         console.error("Could not reconcile Razorpay webhook", error);
         return NextResponse.json({ error: "Webhook reconciliation failed." }, { status: 503 });
     }

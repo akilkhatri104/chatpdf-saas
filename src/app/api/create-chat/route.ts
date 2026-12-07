@@ -35,23 +35,20 @@ export async function POST(request: Request) {
             return NextResponse.json(freeLimitResponse, { status: 402 });
         }
 
-        let pdfUrl: string;
         try {
-            pdfUrl = getS3Url(fileKey);
+            const pdfUrl = getS3Url(fileKey);
             await loadS3IntoPinecone(fileKey);
+            const [chat] = await db.insert(chats).values({
+                fileKey,
+                pdfName: fileName,
+                pdfUrl,
+                userId,
+            }).returning({ chatId: chats.id });
+            return NextResponse.json({ chatId: chat.chatId, success: true });
         } catch (error) {
             if (quota.day) await releasePdfUpload(userId, quota.day, fileKey);
             throw error;
         }
-
-        const [chat] = await db.insert(chats).values({
-            fileKey,
-            pdfName: fileName,
-            pdfUrl,
-            userId,
-        }).returning({ chatId: chats.id });
-
-        return NextResponse.json({ chatId: chat.chatId, success: true });
     } catch (error) {
         console.error("Failed to create chat:", error);
         return NextResponse.json({ error: "Could not create the chat." }, { status: 500 });

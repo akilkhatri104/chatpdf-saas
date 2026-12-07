@@ -3,6 +3,7 @@ import { SubscribeButton } from "@/components/SubscribeButton";
 import { Button } from "@/components/ui/button";
 import { db } from "@/lib/db";
 import { chats } from "@/lib/db/schema";
+import { getBillingStatus } from "@/lib/razorpay";
 import { UserButton } from "@clerk/nextjs";
 import { auth } from "@clerk/nextjs/server";
 import { desc, eq } from "drizzle-orm";
@@ -12,10 +13,13 @@ import Link from "next/link";
 export default async function Home() {
     const { userId } = await auth();
     const isAuth = !!userId;
-    const [firstChat] = userId
-        ? await db.select({ id: chats.id }).from(chats).where(eq(chats.userId, userId))
-            .orderBy(desc(chats.createdAt), desc(chats.id)).limit(1)
-        : [];
+    const [[firstChat], billing] = userId
+        ? await Promise.all([
+            db.select({ id: chats.id }).from(chats).where(eq(chats.userId, userId))
+                .orderBy(desc(chats.createdAt), desc(chats.id)).limit(1),
+            getBillingStatus(userId),
+        ])
+        : [[], null];
     return (
         <div className="w-screen min-h-screen bg-gradient-to-r from-gray-700 via-gray-900 to-black text-white">
             <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2">
@@ -50,7 +54,7 @@ export default async function Home() {
                     </div>
 
                     <div className="mt-4">
-                        <SubscribeButton signedIn={isAuth} />
+                        <SubscribeButton signedIn={isAuth} hasPro={billing?.hasPro} />
                     </div>
                 </div>
             </div>
