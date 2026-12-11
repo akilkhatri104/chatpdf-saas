@@ -2,7 +2,7 @@ import { readJsonBody, withApiLogging } from "@/lib/api-route";
 import { getCloudinaryUrl, isUserUploadKey } from "@/lib/cloudinary-server";
 import { db } from "@/lib/db";
 import { chats } from "@/lib/db/schema";
-import { loadPdfIntoPinecone } from "@/lib/pinecone";
+import { loadPdfIntoPinecone } from "@/lib/index-pdf";
 import { InvalidPdfUploadError, PdfDeliveryDeniedError } from "@/lib/pdf-upload";
 import { freeLimitResponse, releasePdfUpload, reservePdfUpload } from "@/lib/pdf-quota";
 import { auth } from "@clerk/nextjs/server";

@@ -225,7 +225,7 @@ test("upload logs the indexing and quota cleanup failures under the same request
         "@/lib/db": { db: drizzle({ client: { query: async () => ({ rows: [] }) } }) },
         "@clerk/nextjs/server": { auth: async () => ({ userId: owner }) },
         "@/lib/cloudinary-server": { isUserUploadKey: () => true, getCloudinaryUrl: () => "https://example.test/fixture.pdf" },
-        "@/lib/pinecone": { loadPdfIntoPinecone: async () => { throw new logging.DiagnosticError("Indexing failed."); } },
+        "@/lib/index-pdf": { loadPdfIntoPinecone: async () => { throw new logging.DiagnosticError("Indexing failed."); } },
         "@/lib/pdf-quota": {
             reservePdfUpload: async () => ({ allowed: true, day: "2026-01-01" }),
             releasePdfUpload: async () => { throw new logging.DiagnosticError("Quota release failed."); },
@@ -274,7 +274,7 @@ test("Cloudinary upload authorization signs a PDF key in chatpdf, checks size, a
         "@/lib/cloudinary-server": storage,
         "@/lib/db": {},
         "@/lib/db/schema": schema,
-        "@/lib/pinecone": { loadPdfIntoPinecone: () => assert.fail("Rejected uploads must never be indexed") },
+        "@/lib/index-pdf": { loadPdfIntoPinecone: () => assert.fail("Rejected uploads must never be indexed") },
     };
     const authorize = loadSource("app/api/uploads/route.ts", dependencies).POST;
     const createChat = loadSource("app/api/create-chat/route.ts", dependencies).POST;
