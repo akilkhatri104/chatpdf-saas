@@ -51,7 +51,7 @@ const MessageList = ({ messages, isLoading, status }: Props) => {
                     switch (part.type) {
                       case 'text':
                         return (
-                          <Response key={`${message.id}-${i}`}>
+                          <Response key={`${message.id}-${i}`} className={message.role === 'user' ? 'whitespace-pre-wrap' : undefined}>
                             {part.text}
                           </Response>
                         );

@@ -44,8 +44,9 @@ const key = "uploads/existing.pdf";
 const post = (body) => new Request("http://localhost", { method: "POST", body: JSON.stringify(body) });
 const question = { chatId, messages: [{ role: "user", parts: [{ type: "text", text: "Question" }] }] };
 
-function answerModel(error) {
+function answerModel(error, doGenerate) {
     return new MockLanguageModelV3({
+        doGenerate,
         doStream: {
             stream: simulateReadableStream({
                 chunks: error ? [{ type: "error", error }] : [
@@ -183,6 +184,51 @@ test("failed retrieval, generation, and persistence are visible and only a succe
     const success = await chat(post(question));
     assert.match(await success.text(), /PDF answer/);
     assert.deepEqual(writes, [[chatId, "Question", "user", chatId, "PDF answer", "system"]]);
+});
+
+test("a revision searches for the PDF topic and answers the original multiline request with the prior reply", async () => {
+    const search = "full-stack resume projects, ChatPDF and blog";
+    const excerpts = [{ pageNumber: 1, text: "Projects: ChatPDF and Blog Website." }];
+    const model = answerModel(undefined, {
+        content: [{ type: "text", text: search }],
+        finishReason: { unified: "stop", raw: "stop" },
+        usage: { inputTokens: { total: 1 }, outputTokens: { total: 2 } },
+        warnings: [],
+    });
+    const searches = [];
+    const writes = [];
+    const chat = loadSource("app/api/chat/route.ts", {
+        "@/lib/chat-access": chatAccess,
+        "@/lib/db/schema": schema,
+        "@/lib/db": { db: drizzle({ client: { query: async (sql, params) => {
+            if (!sql.startsWith("insert")) return { rows: [[key]] };
+            writes.push(params);
+            return { rows: [] };
+        } } }) },
+        "@clerk/nextjs/server": { auth: async () => ({ userId: owner }) },
+        "@/lib/context": { getContext: async (query, fileKey) => {
+            searches.push([query, fileKey]);
+            return excerpts;
+        } },
+        "@ai-sdk/google": { google: () => model },
+    }, { GOOGLE_GENERATIVE_AI_LLM_MODEL: "fixture" }).POST;
+    const history = [
+        { role: "user", content: "Roast this resume for a full-stack role." },
+        { role: "assistant", content: "The blog looks basic next to ChatPDF (p. 1)." },
+    ];
+    const followUp = "Be more brutal.\nKeep it short.";
+    const turns = [...history, { role: "user", content: followUp }];
+    const response = await chat(post({ chatId, messages: turns.map(({ role, content }) => ({
+        role, parts: [{ type: "text", text: content }],
+    })) }));
+    assert.match(await response.text(), /PDF answer/);
+    const rewritePrompt = model.doGenerateCalls[0].prompt.at(-1);
+    assert.deepEqual(JSON.parse(rewritePrompt.content[0].text), { history, question: followUp });
+    assert.deepEqual(searches, [[search, key]]);
+    const [, ...answerTurns] = model.doStreamCalls[0].prompt;
+    assert.deepEqual(answerTurns.slice(0, -1).map(({ role, content }) => ({ role, content: content[0].text })), history);
+    assert.deepEqual(JSON.parse(answerTurns.at(-1).content[0].text), { question: followUp, excerpts });
+    assert.deepEqual(writes, [[chatId, followUp, "user", chatId, "PDF answer", "system"]]);
 });
 
 test("a chat deletion retries both storage cleanups while retaining the database row on failure", async t => {

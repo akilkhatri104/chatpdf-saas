@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Input } from "@/components/ui/input";
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport, type UIMessage } from "ai";
 import { Button } from "@/components/ui/button";
@@ -127,7 +126,19 @@ function ChatSession({ chatId, initialMessages }: Props & { initialMessages: UIM
             )}
 
             <form onSubmit={handleSubmit} className="sticky bottom-0 z-20 flex items-center justify-center gap-2 border-t bg-gray-800 p-2">
-                <Input value={input} onChange={event => setInput(event.target.value)} placeholder="Ask any question..." />
+                <textarea
+                    rows={1}
+                    aria-label="Question"
+                    placeholder="Ask a question… (Shift+Enter for a new line)"
+                    className="field-sizing-content max-h-40 min-h-9 min-w-0 flex-1 resize-none rounded-md border border-input bg-transparent px-3 py-2 text-sm placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-ring"
+                    value={input}
+                    onChange={event => setInput(event.target.value)}
+                    onKeyDown={event => {
+                        if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                        event.preventDefault();
+                        if (!event.repeat) event.currentTarget.form?.requestSubmit();
+                    }}
+                />
                 <Button type="submit" disabled={busy || !input.trim()} aria-label="Send question">
                     <Send className="h-4 w-4" />
                 </Button>
