@@ -6,8 +6,8 @@ import { InvalidPdfUploadError } from "./pdf-upload";
 import { Document } from "@langchain/core/documents";
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import { getEmbeddings } from "./embeddings";
+import { getNewEmbeddingProfile } from "./ai-models";
 import md5 from "md5";
-import { convertToASCII } from "./utils";
 
 export async function loadPdfIntoPinecone(fileKey: string) {
     const data = await downloadFromCloudinary(fileKey);
@@ -25,8 +25,22 @@ export async function loadPdfIntoPinecone(fileKey: string) {
     }
 
     // A failed embedding must fail the upload. A partial index gives misleading answers.
-    const vectors = await Promise.all(documents.map(embedDocument));
-    await getPdfIndex().namespace(convertToASCII(fileKey)).upsert(vectors);
+    const profile = getNewEmbeddingProfile();
+    const vectors = [];
+    const batchSize = 16;
+    for (let i = 0; i < documents.length; i += batchSize) {
+        const batch = documents.slice(i, i + batchSize);
+        const embeddings = await getEmbeddings(batch.map(doc => doc.pageContent), profile, "passage");
+        vectors.push(...batch.map((doc, index) => ({
+            id: md5(doc.pageContent),
+            values: embeddings[index],
+            metadata: { text: doc.metadata.text, pageNumber: doc.metadata.pageNumber },
+        })));
+    }
+    // Concurrent retries across deployments can index the same file with different models.
+    const vectorNamespace = md5(JSON.stringify([fileKey, profile.embeddingProvider, profile.embeddingModel]));
+    await getPdfIndex().namespace(vectorNamespace).upsert(vectors);
+    return { ...profile, vectorNamespace };
 }
 
 function truncateStringByBytes(str: string, bytes: number) {
@@ -46,16 +60,4 @@ async function prepareDocument(pdf: Awaited<ReturnType<typeof extractPDFPages>>[
             },
         }),
     ]);
-}
-
-async function embedDocument(doc: Document) {
-    const embeddings = await getEmbeddings(doc.pageContent);
-    return {
-        id: md5(doc.pageContent),
-        values: embeddings,
-        metadata: {
-            text: doc.metadata.text,
-            pageNumber: doc.metadata.pageNumber,
-        },
-    };
 }

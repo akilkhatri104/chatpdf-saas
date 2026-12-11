@@ -20,13 +20,13 @@ export function getPdfIndex() {
     return getPineconeClient().index(getPdfIndexName());
 }
 
-export async function deletePineconeNameSpace(fileKey: string) {
+export async function deletePineconeNameSpace(namespace: string) {
     const client = getPineconeClient();
     const indexName = getPdfIndexName();
     // Resolve the index first so a bad index name still surfaces as a failure.
     const { host } = await client.describeIndex(indexName);
     try {
-        await client.index(indexName, host).deleteNamespace(convertToASCII(fileKey));
+        await client.index(indexName, host).deleteNamespace(convertToASCII(namespace));
     } catch (error) {
         if (!(error instanceof Errors.PineconeNotFoundError)) throw error;
     }

@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import { runInThisContext } from "node:vm";
 import { drizzle } from "drizzle-orm/neon-http";
-import { simulateReadableStream } from "ai";
+import { generateText, simulateReadableStream, streamText } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import ts from "typescript";
 
@@ -16,7 +16,7 @@ const sharedDependencies = {};
 function loadSource(path, dependencies = {}, env = {}) {
     const filename = new URL(`../src/${path}`, import.meta.url);
     const { outputText } = ts.transpileModule(readFileSync(filename, "utf8"), {
-        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
     });
     const load = runInThisContext(`(function (exports, require, process) {${outputText}\n})`, {
         filename: filename.pathname,
@@ -30,6 +30,10 @@ const schema = loadSource("lib/db/schema.ts");
 const chatAccess = loadSource("lib/chat-access.ts", { "@/lib/db/schema": schema });
 const pdfUpload = loadSource("lib/pdf-upload.ts");
 const logging = loadSource("lib/logging.ts");
+const legacyEnvironment = { GOOGLE_GENERATIVE_AI_EMBEDDING_MODEL: "fixture-legacy", GOOGLE_GENERATIVE_AI_LLM_MODEL: "fixture" };
+function chatModels(getModel) {
+    return loadSource("lib/ai-models.ts", { "./logging": logging, "@ai-sdk/google": { google: getModel } }, legacyEnvironment);
+}
 Object.assign(sharedDependencies, {
     "@/lib/logging": logging,
     "./logging": logging,
@@ -76,7 +80,8 @@ test("chat routes require the authenticated owner in their SQL before exposing d
             if (params[1] !== owner) return { rows: [] };
             if (sql.includes("left join")) return { rows: [[1, chatId, "Saved text", "2026-01-01 00:00:00", "user"]] };
             if (sql.startsWith('delete from "messages"')) return { rows: [] };
-            return { rows: [[key]] };
+            if (sql.includes('"embedding_provider"')) return { rows: [[key, "google", null, null]] };
+            return { rows: [[key, null]] };
         },
         transaction: async queries => Promise.all(queries),
     };
@@ -86,7 +91,7 @@ test("chat routes require the authenticated owner in their SQL before exposing d
         "@/lib/db": { db: drizzle({ client }) },
         "@clerk/nextjs/server": { auth: async () => ({ userId }) },
         "@/lib/context": { getContext: async (_, fileKey) => operations.push(`context ${fileKey}`) },
-        "@ai-sdk/google": { google: () => answerModel() },
+        "@/lib/ai-models": chatModels(() => answerModel()),
         "@/lib/pinecone": { deletePineconeNameSpace: async fileKey => {
             operations.push(`delete vectors ${fileKey}`);
             return { success: true };
@@ -97,7 +102,7 @@ test("chat routes require the authenticated owner in their SQL before exposing d
         } },
     };
     const history = loadSource("app/api/get-messages/route.ts", dependencies).POST;
-    const chat = loadSource("app/api/chat/route.ts", dependencies, { GOOGLE_GENERATIVE_AI_LLM_MODEL: "fixture" }).POST;
+    const chat = loadSource("app/api/chat/route.ts", dependencies).POST;
     const remove = loadSource("app/api/delete-chat/route.ts", dependencies).POST;
     const cases = [[history, { chatId }], [chat, question], [remove, { chatId }]];
 
@@ -150,7 +155,7 @@ test("failed retrieval, generation, and persistence are visible and only a succe
         "@/lib/chat-access": chatAccess,
         "@/lib/db/schema": schema,
         "@/lib/db": { db: drizzle({ client: { query: async (sql, params) => {
-            if (!sql.startsWith("insert")) return { rows: [[key]] };
+            if (!sql.startsWith("insert")) return { rows: [[key, "google", null]] };
             if (scenario === "save") throw new Error(privateText);
             writes.push(params);
             return { rows: [] };
@@ -160,8 +165,8 @@ test("failed retrieval, generation, and persistence are visible and only a succe
             if (scenario === "retrieve") throw new Error(privateText);
             return [];
         } },
-        "@ai-sdk/google": { google: () => answerModel(scenario === "generate" ? new Error(privateText) : undefined) },
-    }, { GOOGLE_GENERATIVE_AI_LLM_MODEL: "fixture" }).POST;
+        "@/lib/ai-models": chatModels(() => answerModel(scenario === "generate" ? new Error(privateText) : undefined)),
+    }).POST;
 
     const lookupFailure = await chat(post(question));
     assert.equal(lookupFailure.status, 500);
@@ -201,17 +206,17 @@ test("a revision searches for the PDF topic and answers the original multiline r
         "@/lib/chat-access": chatAccess,
         "@/lib/db/schema": schema,
         "@/lib/db": { db: drizzle({ client: { query: async (sql, params) => {
-            if (!sql.startsWith("insert")) return { rows: [[key]] };
+            if (!sql.startsWith("insert")) return { rows: [[key, "openrouter", "older/embed:free", "stored-namespace"]] };
             writes.push(params);
             return { rows: [] };
         } } }) },
         "@clerk/nextjs/server": { auth: async () => ({ userId: owner }) },
-        "@/lib/context": { getContext: async (query, fileKey) => {
-            searches.push([query, fileKey]);
+        "@/lib/context": { getContext: async (query, fileKey, profile) => {
+            searches.push([query, fileKey, profile]);
             return excerpts;
         } },
-        "@ai-sdk/google": { google: () => model },
-    }, { GOOGLE_GENERATIVE_AI_LLM_MODEL: "fixture" }).POST;
+        "@/lib/ai-models": chatModels(() => model),
+    }).POST;
     const history = [
         { role: "user", content: "Roast this resume for a full-stack role." },
         { role: "assistant", content: "The blog looks basic next to ChatPDF (p. 1)." },
@@ -224,7 +229,7 @@ test("a revision searches for the PDF topic and answers the original multiline r
     assert.match(await response.text(), /PDF answer/);
     const rewritePrompt = model.doGenerateCalls[0].prompt.at(-1);
     assert.deepEqual(JSON.parse(rewritePrompt.content[0].text), { history, question: followUp });
-    assert.deepEqual(searches, [[search, key]]);
+    assert.deepEqual(searches, [[search, "stored-namespace", { embeddingProvider: "openrouter", embeddingModel: "older/embed:free" }]]);
     const [, ...answerTurns] = model.doStreamCalls[0].prompt;
     assert.deepEqual(answerTurns.slice(0, -1).map(({ role, content }) => ({ role, content: content[0].text })), history);
     assert.deepEqual(JSON.parse(answerTurns.at(-1).content[0].text), { question: followUp, excerpts });
@@ -240,7 +245,7 @@ test("a chat deletion retries both storage cleanups while retaining the database
         "@/lib/chat-access": chatAccess,
         "@/lib/db/schema": schema,
         "@/lib/db": { db: drizzle({ client: {
-            query: async () => ({ rows: [[key]] }),
+            query: async () => ({ rows: [[key, "indexed-namespace"]] }),
             transaction: async queries => {
                 operations.push("delete rows");
                 return Promise.all(queries);
@@ -251,7 +256,10 @@ test("a chat deletion retries both storage cleanups while retaining the database
             operations.push("delete PDF");
             if (failStorage) throw new Error("Cloudinary failure");
         } },
-        "@/lib/pinecone": { deletePineconeNameSpace: async () => { operations.push("delete vectors"); } },
+        "@/lib/pinecone": { deletePineconeNameSpace: async namespace => {
+            assert.equal(namespace, "indexed-namespace");
+            operations.push("delete vectors");
+        } },
     }).POST;
     const failure = await remove(post({ chatId }));
     assert.equal(failure.status, 503);
@@ -283,6 +291,142 @@ test("upload logs the indexing and quota cleanup failures under the same request
     assert.deepEqual(entries.map(entry => entry.error.message), ["Quota release failed.", "Indexing failed."]);
     assert.ok(entries.every(entry => entry.requestId === response.headers.get("x-request-id")));
     assert.equal(entries[1].stage, "index-pdf");
+});
+
+test("OpenRouter sends query rewrites and streamed answers to the free chat endpoint", async t => {
+    const models = loadSource("lib/ai-models.ts", {}, { OPENROUTER_API_KEY: "fixture" });
+    const model = models.getChatModel();
+    const calls = [];
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+        assert.equal(String(url), "https://openrouter.ai/api/v1/chat/completions");
+        assert.equal(new Headers(init.headers).get("authorization"), "Bearer fixture");
+        const body = JSON.parse(init.body);
+        calls.push(body.model);
+        if (!body.stream) return Response.json({ choices: [{ message: { role: "assistant", content: "search" }, finish_reason: "stop" }] });
+        const chunk = { choices: [{ index: 0, delta: { content: "answer" }, finish_reason: "stop" }] };
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream" } });
+    });
+    assert.equal((await generateText({ model, prompt: "rewrite", maxRetries: 0 })).text, "search");
+    assert.equal(await streamText({ model, prompt: "answer", maxRetries: 0 }).text, "answer");
+    assert.deepEqual(calls, ["openrouter/free", "openrouter/free"]);
+});
+
+test("an OpenRouter upload saves the model and namespace that produced its vectors", async t => {
+    const env = { OPENROUTER_API_KEY: "fixture" };
+    const models = loadSource("lib/ai-models.ts", {}, env);
+    const embeddings = loadSource("lib/embeddings.ts", { "./ai-models": models }, env);
+    const model = "nvidia/nemotron-3.5-embed-1b:free";
+    assert.equal(models.getChatModel().modelId, "openrouter/free");
+    const vectors = [Array(1536).fill(1), Array(1536).fill(2)];
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+        assert.equal(url, "https://openrouter.ai/api/v1/embeddings");
+        assert.equal(init.headers.Authorization, "Bearer fixture");
+        assert.deepEqual(JSON.parse(init.body), {
+            model, input: ["First", "Second"], input_type: "passage", dimensions: 1536, encoding_format: "float",
+        });
+        return Response.json({ data: vectors.map((embedding, index) => ({ embedding, index })).reverse() });
+    });
+    const indexed = [];
+    const indexPdf = loadSource("lib/index-pdf.ts", {
+        "./ai-models": models,
+        "./embeddings": embeddings,
+        "./cloudinary-server": { downloadFromCloudinary: async () => new Uint8Array() },
+        "./pdf": { extractPDFPages: async () => ["First", "Second"].map((pageContent, index) => ({
+            pageContent, metadata: { loc: { pageNumber: index + 1 } },
+        })) },
+        "./pdf-upload": pdfUpload,
+        "./pinecone": { getPdfIndex: () => ({ namespace: name => ({
+            upsert: async records => indexed.push({ name, records }),
+        }) }) },
+    });
+    const writes = [];
+    const create = loadSource("app/api/create-chat/route.ts", {
+        "@/lib/db/schema": schema,
+        "@/lib/db": { db: drizzle({ client: { query: async (sql, params) => {
+            if (!sql.startsWith("insert")) return { rows: [] };
+            writes.push(params);
+            return { rows: [[chatId]] };
+        } } }) },
+        "@clerk/nextjs/server": { auth: async () => ({ userId: owner }) },
+        "@/lib/cloudinary-server": { isUserUploadKey: () => true, getCloudinaryUrl: () => "fixture.pdf" },
+        "@/lib/index-pdf": indexPdf,
+        "@/lib/pdf-quota": { reservePdfUpload: async () => ({ allowed: true }) },
+    }).POST;
+    const response = await create(post({
+        fileKey: key, fileName: "fixture.pdf", embeddingModel: "client-model", vectorNamespace: "client-namespace",
+    }));
+    assert.equal(response.status, 200);
+    assert.deepEqual(indexed[0].records.map(record => record.values), vectors);
+    assert.deepEqual(writes[0].slice(-3), ["openrouter", model, indexed[0].name]);
+    assert.notEqual(indexed[0].name, "client-namespace");
+});
+
+test("a broad project question keeps ranked PDF passages even when all scores are below 0.5", async () => {
+    const profile = { embeddingProvider: "openrouter", embeddingModel: "stored/embed:free" };
+    let matches = [];
+    const { getContext } = loadSource("lib/context.ts", {
+        "./utils": loadSource("lib/utils.ts"),
+        "./embeddings": { getEmbeddings: async (texts, model, inputType) => {
+            assert.deepEqual(texts, ["explain this project"]);
+            assert.deepEqual(model, profile);
+            assert.equal(inputType, "query");
+            return [[1, 0]];
+        } },
+        "./pinecone": { getPdfIndex: () => ({ namespace: name => {
+            assert.equal(name, "project-namespace");
+            return { query: async () => ({ matches }) };
+        } }) },
+    });
+    const search = () => getContext("explain this project", "project-namespace", profile);
+    assert.deepEqual(await search(), []);
+    const overview = { text: "The project makes archival maps searchable.", pageNumber: 1 };
+    const method = { text: "It extracts place names from scanned maps.", pageNumber: 3 };
+    matches = [
+        { score: 0.308, metadata: overview },
+        { score: 0.275, metadata: overview },
+        { score: 0.249, metadata: { text: "  " } },
+        { score: 0.245, metadata: method },
+    ];
+    assert.deepEqual(await search(), [overview, method]);
+});
+
+test("retrieval keeps the stored model after a switch and rejects incompatible vectors", async t => {
+    const env = {
+        OPENROUTER_API_KEY: "fixture",
+        OPENROUTER_EMBEDDING_MODEL: "new/embed:free",
+        GOOGLE_GENERATIVE_AI_API_KEY: "fixture-google",
+        GOOGLE_GENERATIVE_AI_EMBEDDING_MODEL: "new-google",
+        LEGACY_GOOGLE_EMBEDDING_MODEL: "historical-google",
+    };
+    const models = loadSource("lib/ai-models.ts", {}, env);
+    const vector = Array(1536).fill(1);
+    const googleCalls = [];
+    const embeddings = loadSource("lib/embeddings.ts", {
+        "./ai-models": models,
+        "@google/genai": { GoogleGenAI: class {
+            models = { embedContent: async params => {
+                googleCalls.push(params);
+                return { embeddings: [{ values: vector }] };
+            } };
+        } },
+    }, env);
+    const legacy = models.getStoredEmbeddingProfile({ embeddingProvider: "google", embeddingModel: null });
+    await embeddings.getEmbeddings(["find\npassage"], legacy, "query");
+    assert.deepEqual(googleCalls, [{
+        model: "historical-google", contents: "find passage", config: { outputDimensionality: 1536 },
+    }]);
+    const pinned = models.getStoredEmbeddingProfile({ embeddingProvider: "openrouter", embeddingModel: "old/embed:free" });
+    const requests = [];
+    let result = [{ embedding: vector, index: 0 }];
+    t.mock.method(globalThis, "fetch", async (_url, init) => {
+        requests.push(JSON.parse(init.body));
+        return Response.json({ data: result });
+    });
+    assert.deepEqual(await embeddings.getEmbeddings(["find passage"], pinned, "query"), [vector]);
+    assert.equal(requests[0].model, "old/embed:free");
+    assert.equal(requests[0].input_type, "query");
+    result = [{ embedding: [0.5], index: 0 }];
+    await assert.rejects(embeddings.getEmbeddings(["find passage"], pinned, "query"), /invalid embeddings/);
 });
 
 const cloudinaryEnv = {

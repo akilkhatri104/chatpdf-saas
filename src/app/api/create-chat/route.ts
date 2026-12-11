@@ -32,10 +32,11 @@ export const POST = withApiLogging("chat.create", { message: "Could not create t
     try {
         log.setStage("index-pdf");
         const pdfUrl = getCloudinaryUrl(fileKey);
-        await loadPdfIntoPinecone(fileKey);
+        const embeddingProfile = await loadPdfIntoPinecone(fileKey);
         log.setStage("save-chat");
         const [chat] = await db.insert(chats).values({
             fileKey,
+            ...embeddingProfile,
             pdfName: fileName,
             pdfUrl,
             userId,

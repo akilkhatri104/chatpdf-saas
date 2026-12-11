@@ -1,6 +1,7 @@
 import { getPdfIndex } from "./pinecone";
 import { convertToASCII } from "./utils";
 import { getEmbeddings } from "./embeddings";
+import type { EmbeddingProfile } from "./ai-models";
 
 const MAX_EXCERPT_CHARACTERS = 3000;
 
@@ -9,8 +10,8 @@ type PdfExcerpt = {
     pageNumber?: number;
 };
 
-export async function getMatchesFromEmbeddings(embeddings: number[], fileKey: string) {
-    const { matches } = await getPdfIndex().namespace(convertToASCII(fileKey)).query({
+export async function getMatchesFromEmbeddings(embeddings: number[], namespace: string) {
+    const { matches } = await getPdfIndex().namespace(convertToASCII(namespace)).query({
         vector: embeddings,
         topK: 10,
         includeMetadata: true,
@@ -19,15 +20,16 @@ export async function getMatchesFromEmbeddings(embeddings: number[], fileKey: st
     return matches ?? [];
 }
 
-export async function getContext(query: string, fileKey: string): Promise<PdfExcerpt[]> {
-    const queryEmbeddings = await getEmbeddings(query);
-    const matches = await getMatchesFromEmbeddings(queryEmbeddings, fileKey);
+export async function getContext(query: string, namespace: string, profile: EmbeddingProfile): Promise<PdfExcerpt[]> {
+    const [queryEmbeddings] = await getEmbeddings([query], profile, "query");
+    const matches = await getMatchesFromEmbeddings(queryEmbeddings, namespace);
     const excerpts: PdfExcerpt[] = [];
     const seen = new Set<string>();
     let remainingCharacters = MAX_EXCERPT_CHARACTERS;
 
-    for (const { score, metadata } of matches) {
-        if (!(score && score > 0.5) || typeof metadata?.text !== "string") continue;
+    // Pinecone ranks matches within this PDF. Absolute scores vary by embedding model.
+    for (const { metadata } of matches) {
+        if (typeof metadata?.text !== "string") continue;
 
         const text = metadata.text.trim();
         if (!text) continue;

@@ -19,14 +19,14 @@ export const POST = withApiLogging("chat.delete", { message: "Could not delete t
 
     log.setStage("find-chat");
     const ownerFilter = ownedChat(chatId, userId);
-    const [chat] = await db.select({ fileKey: chats.fileKey }).from(chats).where(ownerFilter);
+    const [chat] = await db.select({ fileKey: chats.fileKey, vectorNamespace: chats.vectorNamespace }).from(chats).where(ownerFilter);
     if (!chat) return Response.json({ error: "Chat not found" }, { status: 404 });
 
     // Keep the row until both cleanups finish so an interrupted deletion can be retried.
     log.setStage("delete-storage");
     const [pdf, vectors] = await Promise.allSettled([
         deleteFromCloudinary(chat.fileKey),
-        deletePineconeNameSpace(chat.fileKey),
+        deletePineconeNameSpace(chat.vectorNamespace ?? chat.fileKey),
     ]);
     if (pdf.status === "rejected") log.error("delete.cloudinary-failed", pdf.reason, { chatId });
     if (vectors.status === "rejected") log.error("delete.pinecone-failed", vectors.reason, { chatId });

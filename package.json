@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@ai-sdk/google": "^3.0.145",
+    "@ai-sdk/openai-compatible": "^2.0.96",
     "@ai-sdk/react": "^3.0.333",
     "@clerk/nextjs": "^6.39.9",
     "@google/genai": "^1.52.0",

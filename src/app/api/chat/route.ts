@@ -5,7 +5,7 @@ import { chatResponseError, chatSaveError } from "@/lib/chat-errors";
 import { DiagnosticError } from "@/lib/logging";
 import { db } from "@/lib/db";
 import { chats, messages as messagesSchema } from "@/lib/db/schema";
-import { google } from "@ai-sdk/google";
+import { getChatModel, getStoredEmbeddingProfile } from "@/lib/ai-models";
 import { createUIMessageStream, createUIMessageStreamResponse, generateText, streamText } from "ai";
 import { auth } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
@@ -53,14 +53,16 @@ export const POST = withApiLogging("chat.answer", { message: "Could not start th
     const lastMessageText = latest.content;
 
     log.setStage("find-chat");
-    const [chat] = await db.select({ fileKey: chats.fileKey }).from(chats).where(ownedChat(chatId, userId));
+    const [chat] = await db.select({
+        fileKey: chats.fileKey,
+        embeddingProvider: chats.embeddingProvider,
+        embeddingModel: chats.embeddingModel,
+        vectorNamespace: chats.vectorNamespace,
+    }).from(chats).where(ownedChat(chatId, userId));
     if (!chat) return NextResponse.json({ error: "Chat not found" }, { status: 404 });
 
     log.setStage("configure-model");
-    const llmModel = process.env.GOOGLE_GENERATIVE_AI_LLM_MODEL;
-    if (!llmModel) throw new DiagnosticError("GOOGLE_GENERATIVE_AI_LLM_MODEL is not configured.");
-
-    const model = google(llmModel);
+    const model = getChatModel();
     const history = messages.slice(-(MAX_HISTORY_MESSAGES + 1), -1).flatMap(message => {
         const turn = readChatMessage(message);
         return turn ? [{ ...turn, content: turn.content.slice(0, MAX_HISTORY_MESSAGE_CHARS) }] : [];
@@ -84,7 +86,7 @@ export const POST = withApiLogging("chat.answer", { message: "Could not start th
     }
 
     log.setStage("retrieve-excerpts");
-    const excerpts = await getContext(searchQuery, chat.fileKey);
+    const excerpts = await getContext(searchQuery, chat.vectorNamespace ?? chat.fileKey, getStoredEmbeddingProfile(chat));
 
     log.setStage("stream-answer");
     const result = streamText({

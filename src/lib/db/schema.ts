@@ -19,6 +19,9 @@ export const chats = pgTable("chats", {
     createdAt: timestamp("created_at").notNull().defaultNow(),
     userId: varchar("user_id", { length: 256 }).notNull(),
     fileKey: text("file_key").notNull(),
+    embeddingProvider: text("embedding_provider", { enum: ["google", "openrouter"] }).notNull().default("google"),
+    embeddingModel: text("embedding_model"),
+    vectorNamespace: text("vector_namespace"),
 });
 
 export type DrizzleChat = typeof chats.$inferSelect;

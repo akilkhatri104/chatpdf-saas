@@ -35,7 +35,7 @@ This app lets users upload PDF documents, creates vector embeddings, and provide
 ## Requirements
 - Node.js 22.13+ (required by the updated PDF and AI dependencies)
 - npm / pnpm / yarn
-- Access keys for any external services you plan to use (Pinecone, Cloudinary, Clerk, Razorpay, OpenAI/Google GenAI)
+- Access keys for the services you use (Pinecone, Cloudinary, Clerk, Razorpay, OpenRouter or Google GenAI)
 
 ## Installation (local)
 1. Clone the repo:
@@ -85,10 +85,16 @@ PINECONE_ENVIRONMENT=
 PINECONE_API_KEY=
 PINECONE_INDEX=
 
-# GEMINI
+# OpenRouter (server only)
+OPENROUTER_API_KEY=
+OPENROUTER_CHAT_MODEL=openrouter/free
+OPENROUTER_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b:free
+
+# Gemini
 GOOGLE_GENERATIVE_AI_API_KEY=
 GOOGLE_GENERATIVE_AI_EMBEDDING_MODEL=
 GOOGLE_GENERATIVE_AI_LLM_MODEL=
+LEGACY_GOOGLE_EMBEDDING_MODEL=
 
 # RazorPay
 NEXT_PUBLIC_RAZORPAY_KEY_ID=
@@ -99,6 +105,14 @@ RAZORPAY_WEBHOOK_SECRET=
 # Base URL
 NEXT_PUBLIC_BASE_URL=
 ```
+
+### OpenRouter and existing chats
+
+Set `OPENROUTER_API_KEY` on the server to enable free OpenRouter models for answers, follow-up search queries, and new PDF uploads. The defaults above work without setting either model variable. The server chooses the models for every user. With the key unset, the app uses the existing Google configuration. [OpenRouter free chat models](https://openrouter.ai/openrouter/free) · [Free Nemotron embedding model](https://openrouter.ai/nvidia/nemotron-3.5-embed-1b:free)
+
+Apply `drizzle/0002_chat_embedding_models.sql` before deploying this change, using `npx drizzle-kit migrate` for migration-managed databases. Keep the existing 1,536-dimensional Pinecone index and the Google API key used for older PDFs. Each new chat saves its embedding provider and model at upload time, so changing the server defaults only affects future uploads. Any replacement embedding model must support 1,536 output dimensions.
+
+Earlier versions stored no model ID. Set `LEGACY_GOOGLE_EMBEDDING_MODEL` to the Google embedding model used for those PDFs, or leave the original `GOOGLE_GENERATIVE_AI_EMBEDDING_MODEL` in place. If historical uploads used multiple Google models, set `chats.embedding_model` for each known group using deployment records. Retrieving from a model that has been retired requires re-indexing the original PDF with an available model.
 
 ### Cloudinary uploads
 
